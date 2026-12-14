@@ -1,3 +1,7 @@
 /target
 .env
 .env.*
+modelo-es/
+*.zip
+comando_voz.txt
+venv/
