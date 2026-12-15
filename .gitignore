@@ -1,7 +1,16 @@
-/target
+/target/
+**/target/
 .env
 .env.*
 modelo-es/
 *.zip
+*.deb
 comando_voz.txt
 venv/
+.venv/
+*.tmp
+*.log
+*.bak
+*~
+screenshots/
+test-output/

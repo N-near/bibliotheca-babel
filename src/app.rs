@@ -15,6 +15,16 @@ pub fn friendly_io_error(error: &io::Error, action: &str) -> String {
     }
 }
 
+pub fn supported_image_path(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg")
+    )
+}
+
 /// Estado del gestor de archivos.
 pub struct App {
     current_dir: PathBuf,
@@ -28,6 +38,28 @@ pub struct App {
     delete_confirmation: bool,
     preview_focused: bool,
     clipboard: Option<(PathBuf, bool)>,
+    context_menu: Option<ContextMenu>,
+    list_offset: usize,
+    dragging_file: Option<PathBuf>,
+    drag_over_waifu: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    Open,
+    Copy,
+    Cut,
+    Paste,
+    Rename,
+    Delete,
+    NewDirectory,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextMenu {
+    pub anchor: (u16, u16),
+    pub selected_item: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +83,10 @@ impl App {
             delete_confirmation: false,
             preview_focused: false,
             clipboard: None,
+            context_menu: None,
+            list_offset: 0,
+            dragging_file: None,
+            drag_over_waifu: false,
         })
     }
 
@@ -85,6 +121,61 @@ impl App {
 
     pub fn selected(&self) -> usize {
         self.selected
+    }
+    pub fn context_menu(&self) -> Option<ContextMenu> {
+        self.context_menu
+    }
+    pub fn open_context_menu(&mut self, anchor: (u16, u16)) {
+        self.context_menu = Some(ContextMenu {
+            anchor,
+            selected_item: 0,
+        });
+    }
+    pub fn close_context_menu(&mut self) {
+        self.context_menu = None;
+    }
+    pub fn move_context_menu(&mut self, down: bool) {
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.selected_item = if down {
+                (menu.selected_item + 1).min(9)
+            } else {
+                menu.selected_item.saturating_sub(1)
+            };
+        }
+    }
+    pub fn set_list_offset(&mut self, offset: usize) {
+        self.list_offset = offset;
+    }
+    pub fn list_offset(&self) -> usize {
+        self.list_offset
+    }
+    pub fn can_paste(&self) -> bool {
+        self.clipboard.is_some()
+    }
+    pub fn start_drag(&mut self, index: usize) {
+        self.dragging_file = self
+            .entries
+            .get(index)
+            .map(|name| self.current_dir.join(name));
+        self.drag_over_waifu = false;
+    }
+    pub fn dragging_file(&self) -> Option<&Path> {
+        self.dragging_file.as_deref()
+    }
+    pub fn set_drag_over_waifu(&mut self, over: bool) {
+        self.drag_over_waifu = over && self.dragging_file.is_some();
+    }
+    pub fn drag_over_waifu(&self) -> bool {
+        self.drag_over_waifu
+    }
+    pub fn complete_drag(&mut self, over_waifu: bool) -> Option<PathBuf> {
+        let path = self.dragging_file.take();
+        self.drag_over_waifu = false;
+        over_waifu.then_some(path).flatten()
+    }
+    pub fn cancel_drag(&mut self) {
+        self.dragging_file = None;
+        self.drag_over_waifu = false;
     }
 
     pub fn mostrar_ocultos(&self) -> bool {
@@ -362,7 +453,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::App;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn test_navegacion_limites() {
@@ -378,6 +469,10 @@ mod tests {
             delete_confirmation: false,
             preview_focused: false,
             clipboard: None,
+            context_menu: None,
+            list_offset: 0,
+            dragging_file: None,
+            drag_over_waifu: false,
         };
 
         for _ in 0..5 {
@@ -407,10 +502,71 @@ mod tests {
             delete_confirmation: false,
             preview_focused: false,
             clipboard: None,
+            context_menu: None,
+            list_offset: 0,
+            dragging_file: None,
+            drag_over_waifu: false,
         };
 
         app.go_parent().expect("subir desde la raíz debe funcionar");
 
         assert_eq!(app.current_dir, root);
+    }
+
+    #[test]
+    fn context_menu_opens_moves_and_closes() {
+        let mut app = App::new(std::env::temp_dir(), None).expect("temp dir is readable");
+        app.open_context_menu((12, 7));
+        assert_eq!(app.context_menu().map(|menu| menu.selected_item), Some(0));
+        app.move_context_menu(true);
+        assert_eq!(app.context_menu().map(|menu| menu.selected_item), Some(1));
+        app.close_context_menu();
+        assert_eq!(app.context_menu(), None);
+    }
+
+    #[test]
+    fn image_extension_validation_is_case_insensitive() {
+        for name in ["art.png", "art.PNG", "art.jpg", "art.JPG", "art.jpeg"] {
+            assert!(super::supported_image_path(Path::new(name)));
+        }
+        for name in ["art.txt", "art"] {
+            assert!(!super::supported_image_path(Path::new(name)));
+        }
+    }
+
+    #[test]
+    fn drag_tracks_file_hover_and_cancellation() {
+        let mut app = App {
+            current_dir: PathBuf::from("/tmp"),
+            entries: vec!["logo.jpeg".into()],
+            selected: 0,
+            mostrar_ocultos: false,
+            status: None,
+            logo_path: None,
+            input_mode: None,
+            input: String::new(),
+            delete_confirmation: false,
+            preview_focused: false,
+            clipboard: None,
+            context_menu: None,
+            list_offset: 0,
+            dragging_file: None,
+            drag_over_waifu: false,
+        };
+        app.start_drag(0);
+        assert_eq!(app.dragging_file(), Some(Path::new("/tmp/logo.jpeg")));
+        app.set_drag_over_waifu(true);
+        assert!(app.drag_over_waifu());
+        assert_eq!(
+            app.complete_drag(true),
+            Some(PathBuf::from("/tmp/logo.jpeg"))
+        );
+        assert!(!app.drag_over_waifu());
+        app.start_drag(0);
+        assert_eq!(app.complete_drag(false), None);
+        assert_eq!(app.dragging_file(), None);
+        app.start_drag(0);
+        app.cancel_drag();
+        assert_eq!(app.dragging_file(), None);
     }
 }

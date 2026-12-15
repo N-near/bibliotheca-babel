@@ -6,10 +6,12 @@ mod voice;
 
 use std::{
     io::{self, Write},
+    panic,
+    path::Path,
     time::{Duration, Instant},
 };
 
-use app::{friendly_io_error, App, InputMode};
+use app::{friendly_io_error, App, InputMode, MenuAction};
 use color_eyre::Result;
 use config::Config;
 use crossterm::{
@@ -45,6 +47,12 @@ impl Drop for TerminalGuard {
 
 fn main() -> Result<()> {
     color_eyre::install()?;
+    let previous_hook = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+        previous_hook(info);
+    }));
 
     let mut config = Config::load()?;
     let mut app = App::new(std::env::current_dir()?, config.logo_path.clone())?;
@@ -71,79 +79,158 @@ fn run_app(
 
         if event::poll(Duration::from_millis(100))? {
             match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
-                    _ if app.delete_confirmation() => match key.code {
-                        KeyCode::Char('s') | KeyCode::Char('S') => app.answer_delete(true),
-                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                            app.answer_delete(false)
-                        }
-                        _ => {}
-                    },
-                    _ if app.input_mode().is_some() => match key.code {
-                        KeyCode::Enter => app.submit_input(),
-                        KeyCode::Esc => app.cancel_input(),
-                        KeyCode::Backspace => app.backspace_input(),
-                        KeyCode::Char(ch) => app.edit_input(ch),
-                        _ => {}
-                    },
-                    KeyCode::Char('q') => return Ok(()),
-                    KeyCode::Char('n') => app.begin_input(InputMode::CreateDirectory),
-                    KeyCode::Char('r') => app.begin_input(InputMode::Rename),
-                    KeyCode::Char('m') => app.begin_input(InputMode::Rename),
-                    KeyCode::Char('d') => app.request_delete(),
-                    KeyCode::Char('y') => app.copy_selected_to_clipboard(true),
-                    KeyCode::Char('x') => app.copy_selected_to_clipboard(false),
-                    KeyCode::Char('p') => app.paste_clipboard(),
-                    KeyCode::Up => app.move_selection(false),
-                    KeyCode::Down => app.move_selection(true),
-                    KeyCode::Enter => {
-                        if let Err(error) = app.enter_selected() {
-                            app.show_status(friendly_io_error(&error, "abrir el directorio"));
-                        }
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    let mut code = key.code;
+                    if code == KeyCode::Esc && app.dragging_file().is_some() {
+                        app.cancel_drag();
+                        continue;
                     }
-                    KeyCode::Backspace => {
-                        if let Err(error) = app.go_parent() {
-                            app.show_status(friendly_io_error(&error, "abrir el directorio"));
-                        }
-                    }
-                    KeyCode::Char('h') => {
-                        if let Err(error) = app.toggle_hidden() {
-                            app.show_status(friendly_io_error(&error, "actualizar la lista"));
-                        }
-                    }
-                    KeyCode::Char('c') => {
-                        config.logo_path = prompt_logo_path(terminal)?;
-                        match config.save() {
-                            Ok(()) => {
-                                app.set_logo_path(config.logo_path.clone());
-                                image_preview.load(app.logo_path());
-                                terminal.clear()?;
+                    if let Some(menu) = app.context_menu() {
+                        match code {
+                            KeyCode::Esc => {
+                                app.close_context_menu();
+                                continue;
                             }
-                            Err(error) => app
-                                .show_status(friendly_io_error(&error, "guardar la configuración")),
+                            KeyCode::Up => {
+                                app.move_context_menu(false);
+                                continue;
+                            }
+                            KeyCode::Down => {
+                                app.move_context_menu(true);
+                                continue;
+                            }
+                            KeyCode::Enter => {
+                                if !ui::menu_item_enabled(menu.selected_item, app) {
+                                    continue;
+                                }
+                                code = [
+                                    KeyCode::Enter,
+                                    KeyCode::Char('y'),
+                                    KeyCode::Char('x'),
+                                    KeyCode::Char('p'),
+                                    KeyCode::Char('r'),
+                                    KeyCode::Char('d'),
+                                    KeyCode::Char('n'),
+                                    KeyCode::Esc,
+                                ][menu.selected_item.min(7)]
+                            }
+                            KeyCode::Char('y' | 'x' | 'p' | 'r' | 'd' | 'n') => {}
+                            _ => continue,
+                        }
+                        if code == KeyCode::Char('m') {
+                            code = KeyCode::Char('r');
+                        }
+                        if let KeyCode::Char(ch @ ('y' | 'x' | 'p' | 'r' | 'd' | 'n')) = code {
+                            app.close_context_menu();
+                            code = KeyCode::Char(ch);
+                        } else if key.code == KeyCode::Enter {
+                            app.close_context_menu();
                         }
                     }
-                    #[cfg(feature = "voice")]
-                    KeyCode::Char('v') => match escuchar_con_terminal_normal(terminal)? {
-                        Ok(Some(comando)) => {
-                            if app.procesar_comando_voz(&comando) {
-                                return Ok(());
+                    match code {
+                        _ if app.delete_confirmation() => match key.code {
+                            KeyCode::Char('s') | KeyCode::Char('S') => app.answer_delete(true),
+                            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                                app.answer_delete(false)
+                            }
+                            _ => {}
+                        },
+                        _ if app.input_mode().is_some() => match key.code {
+                            KeyCode::Enter => app.submit_input(),
+                            KeyCode::Esc => app.cancel_input(),
+                            KeyCode::Backspace => app.backspace_input(),
+                            KeyCode::Char(ch) => app.edit_input(ch),
+                            _ => {}
+                        },
+                        KeyCode::Char('q') => return Ok(()),
+                        KeyCode::Char('n' | 'r' | 'm' | 'd' | 'y' | 'x' | 'p') => {
+                            dispatch_key(code, terminal, app, config, image_preview)?
+                        }
+                        KeyCode::Up => app.move_selection(false),
+                        KeyCode::Down => app.move_selection(true),
+                        KeyCode::Enter | KeyCode::Backspace => {
+                            dispatch_key(code, terminal, app, config, image_preview)?
+                        }
+                        KeyCode::Char('h') => {
+                            if let Err(error) = app.toggle_hidden() {
+                                app.show_status(friendly_io_error(&error, "actualizar la lista"));
                             }
                         }
-                        Ok(None) => {}
-                        Err(error) => app.show_status(friendly_io_error(
-                            &error,
-                            "iniciar el reconocimiento de voz",
-                        )),
-                    },
-                    #[cfg(not(feature = "voice"))]
-                    KeyCode::Char('v') => {}
-                    _ => {}
-                },
-                Event::Mouse(mouse)
-                    if app.input_mode().is_none()
-                        && mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
-                {
+                        KeyCode::Char('c') => {
+                            let path = prompt_logo_path(terminal)?;
+                            if let Err(message) = set_logo_from_path(
+                                path.as_deref().map(Path::new),
+                                app,
+                                config,
+                                image_preview,
+                            ) {
+                                app.show_status(message);
+                            }
+                            terminal.clear()?;
+                        }
+                        #[cfg(feature = "voice")]
+                        KeyCode::Char('v') => match escuchar_con_terminal_normal(terminal)? {
+                            Ok(Some(comando)) => {
+                                if app.procesar_comando_voz(&comando) {
+                                    return Ok(());
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => app.show_status(friendly_io_error(
+                                &error,
+                                "iniciar el reconocimiento de voz",
+                            )),
+                        },
+                        #[cfg(not(feature = "voice"))]
+                        KeyCode::Char('v') => {}
+                        _ => {}
+                    }
+                }
+                Event::Resize(_, _) => {
+                    app.close_context_menu();
+                    app.cancel_drag();
+                }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Right) => {
+                    let size = terminal.size()?;
+                    let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                    if let Some(index) =
+                        ui::file_index_at(area, app.list_offset(), mouse.row, mouse.column)
+                            .filter(|index| *index < app.entries().len())
+                    {
+                        app.select_entry(index);
+                        app.open_context_menu((mouse.column, mouse.row));
+                    } else {
+                        app.close_context_menu();
+                    }
+                }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(menu) = app.context_menu() {
+                        let size = terminal.size()?;
+                        let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                        if let Some(index) =
+                            ui::context_menu_item_at(area, menu.anchor, mouse.row, mouse.column)
+                        {
+                            let enabled = ui::menu_item_enabled(index, app);
+                            let action = ui::menu_action(index).unwrap_or(MenuAction::Cancel);
+                            let code = match action {
+                                MenuAction::Open => KeyCode::Enter,
+                                MenuAction::Copy => KeyCode::Char('y'),
+                                MenuAction::Cut => KeyCode::Char('x'),
+                                MenuAction::Paste => KeyCode::Char('p'),
+                                MenuAction::Rename => KeyCode::Char('r'),
+                                MenuAction::Delete => KeyCode::Char('d'),
+                                MenuAction::NewDirectory => KeyCode::Char('n'),
+                                MenuAction::Cancel => KeyCode::Esc,
+                            };
+                            app.close_context_menu();
+                            if enabled && code != KeyCode::Esc {
+                                dispatch_key(code, terminal, app, config, image_preview)?;
+                            }
+                        } else {
+                            app.close_context_menu();
+                        }
+                        continue;
+                    }
                     let now = Instant::now();
                     let is_double_click = previous_click.is_some_and(|(previous_time, x, y)| {
                         x == mouse.column
@@ -158,10 +245,16 @@ fn run_app(
 
                     let size = terminal.size()?;
                     let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
-                    if let Some(index) = ui::file_list_index(area, mouse.column, mouse.row) {
+                    if let Some(index) =
+                        ui::file_index_at(area, app.list_offset(), mouse.row, mouse.column)
+                            .filter(|index| *index < app.entries().len())
+                    {
                         // El clic sencillo actualiza el resaltado; el doble clic abre
                         // exactamente el mismo índice que acaba de quedar seleccionado.
                         app.select_entry(index);
+                        if !is_double_click {
+                            app.start_drag(index);
+                        }
                         if is_double_click {
                             if let Err(error) = app.open_entry(index) {
                                 app.show_status(friendly_io_error(&error, "abrir el directorio"));
@@ -169,10 +262,110 @@ fn run_app(
                         }
                     }
                 }
+                // Crossterm has no portable event for files dropped from the host OS.
+                // This implements only the in-app list-to-Waifu drag gesture.
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Drag(MouseButton::Left) => {
+                    let size = terminal.size()?;
+                    let waifu =
+                        ui::waifu_rect(ratatui::layout::Rect::new(0, 0, size.width, size.height));
+                    app.set_drag_over_waifu(ui::rect_contains(waifu, mouse.column, mouse.row));
+                }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Up(MouseButton::Left) => {
+                    let size = terminal.size()?;
+                    let waifu =
+                        ui::waifu_rect(ratatui::layout::Rect::new(0, 0, size.width, size.height));
+                    let inside = ui::rect_contains(waifu, mouse.column, mouse.row);
+                    let dragged = app.complete_drag(inside);
+                    if let Some(path) = dragged {
+                        if let Err(message) =
+                            set_logo_from_path(Some(&path), app, config, image_preview)
+                        {
+                            app.show_status(message);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
     }
+}
+
+fn dispatch_key(
+    code: KeyCode,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+    config: &mut Config,
+    image_preview: &mut ui::ImagePreview,
+) -> Result<()> {
+    match code {
+        KeyCode::Enter => {
+            if let Err(error) = app.enter_selected() {
+                app.show_status(friendly_io_error(&error, "abrir el directorio"));
+            }
+        }
+        KeyCode::Char('y') => app.copy_selected_to_clipboard(true),
+        KeyCode::Char('x') => app.copy_selected_to_clipboard(false),
+        KeyCode::Char('p') => app.paste_clipboard(),
+        KeyCode::Char('r') => app.begin_input(InputMode::Rename),
+        KeyCode::Char('d') => app.request_delete(),
+        KeyCode::Char('n') => app.begin_input(InputMode::CreateDirectory),
+        KeyCode::Up => app.move_selection(false),
+        KeyCode::Down => app.move_selection(true),
+        KeyCode::Backspace => {
+            if let Err(error) = app.go_parent() {
+                app.show_status(friendly_io_error(&error, "abrir el directorio"));
+            }
+        }
+        KeyCode::Char('c') => {
+            config.logo_path = prompt_logo_path(terminal)?;
+            match config.save() {
+                Ok(()) => {
+                    app.set_logo_path(config.logo_path.clone());
+                    image_preview.load(app.logo_path());
+                    terminal.clear()?;
+                }
+                Err(error) => {
+                    app.show_status(friendly_io_error(&error, "guardar la configuración"))
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn set_logo_from_path(
+    path: Option<&Path>,
+    app: &mut App,
+    config: &mut Config,
+    image_preview: &mut ui::ImagePreview,
+) -> std::result::Result<(), String> {
+    let Some(path) = path else {
+        let previous = config.logo_path.clone();
+        config.logo_path = None;
+        if let Err(error) = config.save() {
+            config.logo_path = previous;
+            return Err(friendly_io_error(&error, "guardar la configuración"));
+        }
+        app.set_logo_path(None);
+        image_preview.load(None);
+        return Ok(());
+    };
+    if !app::supported_image_path(path) {
+        return Err("Formato no soportado: se espera .png, .jpg o .jpeg".into());
+    }
+    let prepared = image_preview
+        .prepare(path)
+        .map_err(|_| "No se pudo leer o decodificar la imagen".to_string())?;
+    let previous = config.logo_path.clone();
+    config.logo_path = Some(path.to_string_lossy().into_owned());
+    if let Err(error) = config.save() {
+        config.logo_path = previous;
+        return Err(friendly_io_error(&error, "guardar la configuración"));
+    }
+    image_preview.apply_prepared(prepared);
+    app.set_logo_path(config.logo_path.clone());
+    Ok(())
 }
 
 #[cfg(feature = "voice")]
@@ -206,7 +399,7 @@ fn prompt_logo_path(
     }
 
     let prompt_result = (|| -> Result<Option<String>> {
-        print!("PNG logo path (leave empty to clear): ");
+        print!("PNG/JPEG logo path (leave empty to clear): ");
         io::stdout().flush()?;
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;

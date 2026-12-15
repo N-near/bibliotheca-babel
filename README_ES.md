@@ -1,54 +1,85 @@
 # Bibliotheca Babel
 
-Bibliotheca Babel es un gestor de archivos manejado con el teclado y con interfaz de usuario para terminal (TUI), escrito en Rust. Usa [ratatui](https://github.com/ratatui/ratatui) para dibujar la interfaz y [crossterm](https://github.com/crossterm-rs/crossterm) para gestionar la entrada y los eventos de la terminal.
+Bibliotheca Babel es un gestor de archivos con interfaz de terminal (TUI), escrito en Rust y diseñado para manejarse con el teclado. Usa [ratatui](https://github.com/ratatui/ratatui) para dibujar la interfaz y [crossterm](https://github.com/crossterm-rs/crossterm) para gestionar la entrada y los eventos del ratón.
 
 > Lee la versión en inglés en [README.md](README.md).
 
 ## Características
 
-- Recorre el directorio actual con las flechas **Arriba** y **Abajo**.
-- Presiona **Enter** para entrar en una carpeta y **Backspace** para subir a su directorio padre.
-- Presiona **h** para alternar la visualización de archivos ocultos.
-- Consulta tipo, tamaño y permisos del elemento seleccionado en el panel lateral.
-- Identifica los elementos con marcadores de texto como `[D]` para carpetas, `[F]` para archivos de texto, `[I]` para imágenes y `[X]` para otros archivos.
-- Configura un logo PNG personalizado con **c** e introduce su ruta. La configuración se guarda en `~/.config/babel/config.toml`.
-- Muestra una vista previa del logo configurado si el PNG existe y la terminal admite un protocolo gráfico. Si no, el panel explica cómo configurarlo.
-- Presiona **q** para salir y restaurar la terminal a su estado normal.
-- Hay un atajo de voz opcional al compilar con la feature Cargo `voice`. En esa versión, **p** invoca el stub actual «Escuchando...»; la integración real con Vosk queda para una fase futura.
+- Recorre el directorio actual con **Arriba** y **Abajo**. Presiona **Enter** para abrir una carpeta y **Backspace** para subir a su directorio padre.
+- Alterna los elementos ocultos con **h**. Un clic izquierdo selecciona un archivo; un doble clic izquierdo abre una carpeta.
+- Muestra vistas previas de archivos de texto e imágenes PNG/JPEG en el panel inferior izquierdo. La pantalla se divide en columnas izquierda y derecha aproximadamente iguales; la izquierda se divide entre la lista y su vista previa, y la derecha contiene Waifu y Widgets.
+- El panel Waifu ocupa aproximadamente el 58% de la altura del panel derecho; Widgets conserva al menos seis filas cuando la terminal tiene espacio suficiente. Actualmente, Widgets muestra la fecha y la hora.
+- Configura la imagen de Waifu con **c**, introduce una ruta y presiona Enter. Se aceptan `.png`, `.jpg` y `.jpeg` (sin distinguir mayúsculas). La ruta se guarda en `~/.config/babel/config.toml`; deja la entrada vacía para quitarla.
+- Arrastra una imagen compatible desde una fila de la lista y suéltala sobre Waifu para cambiar y guardar el logo. Al pasar sobre Waifu aparece una indicación. Un formato no compatible o una imagen ilegible deja intacto el logo actual; soltar en otra zona cancela la operación.
+- El escalado de imágenes conserva la proporción. Si la terminal no tiene un protocolo gráfico compatible, el panel Waifu muestra un texto explicativo. El renderizador admite los protocolos Kitty, iTerm2 y Sixel.
+- Haz clic derecho sobre una fila de la lista para abrir el menú contextual. Usa **Arriba**/**Abajo** y **Enter**, o sus atajos: **Enter** abrir, **y** copiar, **x** cortar, **p** pegar, **r** renombrar, **d** eliminar y **n** crear carpeta. Las acciones no disponibles aparecen atenuadas. Presiona **Esc** o haz clic fuera para cerrar el menú.
+- Presiona **q** para salir y restaurar la terminal. La feature Cargo opcional `voice` habilita la ruta de comandos por voz con **v**; requiere preparar `escuchar.py` y `venv/bin/python3` del proyecto.
 
-## Novedades respecto a la versión anterior
+Las funciones de ratón requieren una terminal que reporte sus eventos. El arrastre es interno a la TUI: crossterm no ofrece un evento portable para soltar archivos del sistema operativo sobre la terminal.
 
-La interfaz anterior mostraba la lista en un único panel y usaba emojis como iconos. El rediseño usa marcadores de texto y divide la pantalla en proporción 70/30: la lista queda a la izquierda y el panel derecho muestra metadatos y una vista previa opcional del logo PNG. Ahora el logo se puede configurar y la ruta se conserva entre ejecuciones.
+## Atajos de teclado
+
+| Tecla | Acción |
+| --- | --- |
+| **Arriba** / **Abajo** | Mover la selección |
+| **Enter** | Abrir la carpeta seleccionada |
+| **Backspace** | Subir al directorio padre |
+| **h** | Alternar elementos ocultos |
+| **n** | Crear una carpeta |
+| **r** / **m** | Renombrar el elemento seleccionado |
+| **y** / **x** / **p** | Copiar / cortar / pegar |
+| **d** | Solicitar eliminación; confirmar con **s** o cancelar con **n**/**Esc** |
+| **c** | Elegir o quitar la imagen de Waifu |
+| **v** | Invocar la ruta opcional de comandos por voz |
+| **q** | Salir |
 
 ## Instalación y uso
 
 Instala [Rust y Cargo](https://www.rust-lang.org/tools/install), luego clona y compila el proyecto:
 
 ```sh
-git clone <url-del-repositorio>
+git clone https://github.com/N-near/bibliotheca-babel.git
 cd Bibliotheca-Babel
 cargo build --release
 ```
 
-Desde la carpeta del proyecto, crea un alias de shell y ejecuta el gestor:
+También puedes instalar el binario con `cargo install --path .` desde la carpeta del proyecto.
+
+Ejecuta la aplicación desde el directorio que quieras recorrer:
+
+```sh
+./target/release/bibliotheca-babel
+```
+
+También puedes crear un alias de shell:
 
 ```sh
 alias bb='./target/release/bibliotheca-babel'
 bb
 ```
 
-La aplicación comienza en el directorio desde el que se ejecuta. Para conservar el alias entre sesiones, añádelo al archivo de configuración de tu shell, como `~/.bashrc` o `~/.zshrc`.
+Para conservarlo entre sesiones, añade el alias a la configuración de tu shell, por ejemplo `~/.bashrc` o `~/.zshrc`. La feature de voz es opcional y está desactivada por defecto; compílala con `cargo build --release --features voice` después de preparar el entorno Python para voz.
 
-La feature de voz está desactivada por defecto. Para instalar cada variante con Cargo:
+## Cómo probar
 
-```sh
-cargo install --path .
-cargo install --path . --features voice
-```
+1. Compila e inicia la aplicación con `cargo run` (o compila con `cargo build --release` y ejecuta `./target/release/bibliotheca-babel`).
+2. Cambia el tamaño de la terminal y comprueba que Waifu crezca proporcionalmente y que Widgets siga visible con la fecha y la hora.
+3. Presiona **c** e introduce las rutas de una imagen `.png` y otra `.jpg`/`.jpeg`. Usa rutas absolutas para que el logo pueda encontrarse al iniciar desde otro directorio. Comprueba que aparezca la imagen elegida y que la ruta se guarde en `~/.config/babel/config.toml`.
+4. Arrastra una fila `.png` o `.jpg`/`.jpeg` de la lista hasta Waifu. Comprueba la indicación al pasar, el cambio de imagen y la ruta persistida.
+5. Prueba arrastrar un `.txt` sobre Waifu y luego soltar una imagen fuera del panel. El archivo no compatible debe dejar el logo intacto y mostrar un error; soltar fuera debe cancelar sin cambiarlo.
+6. Haz clic derecho sobre una fila para probar el menú contextual, su navegación por teclado y su cierre al hacer clic fuera.
+7. Ejecuta las mismas comprobaciones que CI:
+
+   ```sh
+   cargo fmt -- --check
+   cargo clippy -- -D warnings
+   cargo test
+   ```
 
 ## Calidad y CI/CD
 
-El proyecto incluye tests unitarios para el estado de la aplicación y la navegación. El workflow de GitHub Actions se ejecuta en cada push y pull request: comprueba el formato con `cargo fmt -- --check`, analiza el código con `cargo clippy -- -D warnings` y ejecuta los tests con `cargo test`.
+El proyecto incluye tests unitarios para el estado de la aplicación, navegación, extensiones de imágenes, estado de arrastre, layout y detección de clics. GitHub Actions se ejecuta en cada push y pull request: comprueba el formato con `cargo fmt -- --check`, analiza el código con `cargo clippy -- -D warnings` y ejecuta `cargo test`.
 
 ## Filosofía
 

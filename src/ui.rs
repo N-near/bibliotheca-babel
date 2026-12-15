@@ -6,16 +6,16 @@ use std::{
 
 use chrono::Local;
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph},
     Frame,
 };
 use ratatui_image::{picker::Picker, protocol::StatefulProtocol, Resize, StatefulImage};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{friendly_io_error, App, InputMode};
+use crate::app::{friendly_io_error, App, InputMode, MenuAction};
 
 const ACCENT: Color = Color::Rgb(112, 190, 205);
 const BORDER: Color = Color::Rgb(78, 94, 115);
@@ -23,6 +23,56 @@ const MUTED: Color = Color::Rgb(145, 154, 170);
 const SELECTED_BG: Color = Color::Rgb(50, 50, 80);
 const SELECTED_FG: Color = Color::Rgb(208, 190, 230);
 const ICON_COLUMN_WIDTH: usize = 2;
+const WAIFU_HEIGHT_PERCENT: u16 = 58;
+const WIDGETS_MIN_HEIGHT: u16 = 6;
+
+/// Constraints and resulting areas for the right-side panels.
+struct RightPanelLayout {
+    constraints: [Constraint; 2],
+}
+
+impl RightPanelLayout {
+    fn new(area: Rect) -> Self {
+        // Reserve the minimum widget space before applying the proportional
+        // waifu height, so short terminals remain usable.
+        let available = area.height.saturating_sub(WIDGETS_MIN_HEIGHT);
+        let proportional = area
+            .height
+            .saturating_mul(WAIFU_HEIGHT_PERCENT)
+            .saturating_add(50)
+            / 100;
+        let height = available.min(proportional);
+        Self {
+            constraints: [
+                Constraint::Length(height),
+                Constraint::Min(WIDGETS_MIN_HEIGHT),
+            ],
+        }
+    }
+
+    fn areas(&self, area: Rect) -> [Rect; 2] {
+        Layout::vertical(self.constraints).areas(area)
+    }
+}
+
+pub fn waifu_rect(area: Rect) -> Rect {
+    let [content, _, _] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let [_, right] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(content);
+    RightPanelLayout::new(right).areas(right)[0]
+}
+
+pub fn rect_contains(area: Rect, col: u16, row: u16) -> bool {
+    col >= area.x
+        && col < area.x.saturating_add(area.width)
+        && row >= area.y
+        && row < area.y.saturating_add(area.height)
+}
 
 pub struct ImagePreview {
     picker: Option<Picker>,
@@ -38,21 +88,15 @@ impl ImagePreview {
     pub fn new(path: Option<&str>) -> Self {
         let picker = if io::stdin().is_terminal() && io::stdout().is_terminal() {
             match Picker::from_query_stdio() {
-                Ok(picker) => {
-                    eprintln!("Protocolo: {:?}", picker.protocol_type());
-                    Some(picker)
-                }
-                Err(error) => {
-                    eprintln!("Picker::from_query_stdio() falló: {error}");
+                Ok(picker) => Some(picker),
+                Err(_) => {
                     // ratatui-image 8.1.1 ya no ofrece from_termios(); from_fontsize
                     // es su fallback disponible y deduce el protocolo desde el entorno.
                     let picker = Picker::from_fontsize((10, 20));
-                    eprintln!("Protocolo: {:?} (fallback)", picker.protocol_type());
                     Some(picker)
                 }
             }
         } else {
-            eprintln!("Protocolo: no disponible (stdin/stdout no son una TTY)");
             None
         };
         let mut preview = Self {
@@ -72,7 +116,7 @@ impl ImagePreview {
         self.error = None;
 
         let Some(path) = path else {
-            self.error = Some("PNG preview unavailable".to_string());
+            self.error = Some("Image preview unavailable".to_string());
             return;
         };
         let Some(picker) = self.picker.as_ref() else {
@@ -86,6 +130,26 @@ impl ImagePreview {
             Ok(protocol) => self.protocol = Some(protocol),
             Err(_) => self.error = Some("No se pudo cargar la imagen".to_string()),
         }
+    }
+
+    pub fn prepare(
+        &self,
+        path: &Path,
+    ) -> Result<Option<StatefulProtocol>, Box<dyn std::error::Error>> {
+        let image = decode_image(path)?;
+        Ok(self
+            .picker
+            .as_ref()
+            .map(|picker| picker.new_resize_protocol(image)))
+    }
+
+    pub fn apply_prepared(&mut self, protocol: Option<StatefulProtocol>) {
+        self.protocol = protocol;
+        self.error = if self.protocol.is_none() {
+            Some("Cannot render image: no interactive terminal protocol is available".into())
+        } else {
+            None
+        };
     }
 
     fn load_file_preview(&mut self, path: Option<&Path>) {
@@ -114,11 +178,21 @@ fn load_protocol(
     picker: &Picker,
     path: &str,
 ) -> Result<StatefulProtocol, Box<dyn std::error::Error>> {
-    let image = image::ImageReader::open(path)?.decode()?;
+    let image = decode_image(Path::new(path))?;
     Ok(picker.new_resize_protocol(image))
 }
 
-pub fn draw(frame: &mut Frame<'_>, app: &App, image_preview: &mut ImagePreview) {
+fn decode_image(path: &Path) -> Result<image::DynamicImage, Box<dyn std::error::Error>> {
+    let mut reader = image::ImageReader::open(path)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader.decode()?)
+}
+
+pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePreview) {
     let [content_area, prompt_area, footer_area] = Layout::vertical([
         Constraint::Min(0),
         Constraint::Length(1),
@@ -171,6 +245,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App, image_preview: &mut ImagePreview) 
         list_state.select(Some(app.selected()));
     }
     frame.render_stateful_widget(file_list, file_area, &mut list_state);
+    app.set_list_offset(list_state.offset());
 
     render_file_preview(frame, file_preview_area, app, image_preview);
 
@@ -198,20 +273,28 @@ pub fn draw(frame: &mut Frame<'_>, app: &App, image_preview: &mut ImagePreview) 
         )
     } else {
         (
-            "↑/↓ move · Enter open · Backspace parent · n new dir · r rename · y copy · x cut · p paste · d delete · v voice · q quit".to_string(),
+            "↑/↓ move · Enter open · Backspace parent · n new dir · r rename · y copy · x cut · p paste · d delete · right click: menu · q quit".to_string(),
             Style::default().fg(MUTED),
         )
     };
     frame.render_widget(Paragraph::new(footer).style(footer_style), footer_area);
 
     // El panel derecho se dibuja al final y queda dividido en Waifu y widgets.
-    let [waifu_area, widgets_area] =
-        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .areas(waifu_area);
-    let image_block =
-        panel_block(" Waifu ", false).title_style(Style::default().fg(Color::Rgb(194, 156, 205)));
+    let [waifu_area, widgets_area] = RightPanelLayout::new(waifu_area).areas(waifu_area);
+    let image_block = panel_block(" Waifu ", app.drag_over_waifu())
+        .title_style(Style::default().fg(Color::Rgb(194, 156, 205)));
     let image_inner = image_block.inner(waifu_area);
     frame.render_widget(image_block, waifu_area);
+    if image_inner.width < 2 || image_inner.height < 2 {
+        frame.render_widget(
+            Paragraph::new("Waifu: imagen demasiado grande")
+                .style(Style::default().fg(MUTED))
+                .alignment(ratatui::layout::Alignment::Center),
+            image_inner,
+        );
+        render_widgets(frame, widgets_area);
+        return;
+    }
     let encoding_error = if let Some(protocol) = image_preview.protocol.as_mut() {
         frame.render_stateful_widget(
             StatefulImage::default().resize(Resize::Fit(None)),
@@ -236,17 +319,214 @@ pub fn draw(frame: &mut Frame<'_>, app: &App, image_preview: &mut ImagePreview) 
                     image_preview
                         .error
                         .as_deref()
-                        .unwrap_or("PNG preview unavailable"),
+                        .unwrap_or("Image preview unavailable"),
                 ),
-                Line::from(app.logo_path().unwrap_or("Press c to choose a PNG")),
+                Line::from(app.logo_path().unwrap_or("Press c to choose PNG or JPEG")),
                 Line::from("Kitty, iTerm2 or Sixel supported."),
             ]))
             .style(Style::default().fg(MUTED)),
             image_inner,
         );
     }
+    if app.drag_over_waifu() {
+        frame.render_widget(
+            Paragraph::new("Soltar para cambiar imagen")
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(Color::Yellow).bg(Color::Black)),
+            image_inner,
+        );
+    }
 
     render_widgets(frame, widgets_area);
+    render_context_menu(frame, app);
+}
+
+const MENU_LABELS: [&str; 10] = [
+    "Abrir ↵",
+    "Copiar y",
+    "Cortar x",
+    "Pegar p",
+    "Renombrar r",
+    "Eliminar d",
+    "Nueva carpeta n",
+    "Cancelar Esc",
+    "",
+    "",
+];
+
+pub fn menu_action(index: usize) -> Option<MenuAction> {
+    [
+        MenuAction::Open,
+        MenuAction::Copy,
+        MenuAction::Cut,
+        MenuAction::Paste,
+        MenuAction::Rename,
+        MenuAction::Delete,
+        MenuAction::NewDirectory,
+        MenuAction::Cancel,
+    ]
+    .get(index)
+    .copied()
+}
+
+pub fn menu_item_enabled(index: usize, app: &App) -> bool {
+    match menu_action(index) {
+        Some(MenuAction::Paste) => app.can_paste(),
+        Some(MenuAction::Rename | MenuAction::Delete) => !app.entries().is_empty(),
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn context_menu_rect(area: Rect, anchor: (u16, u16)) -> Rect {
+    let width = area.width.min(20);
+    let height = area.height.min(12);
+    let x = anchor
+        .0
+        .min(area.x.saturating_add(area.width.saturating_sub(width)));
+    let y = anchor
+        .1
+        .min(area.y.saturating_add(area.height.saturating_sub(height)));
+    Rect::new(x.max(area.x), y.max(area.y), width, height)
+}
+
+fn render_context_menu(frame: &mut Frame<'_>, app: &App) {
+    let Some(menu) = app.context_menu() else {
+        return;
+    };
+    let area = context_menu_rect(frame.area(), menu.anchor);
+    frame.render_widget(Clear, area);
+    let block = panel_block(" Acciones ", true);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = MENU_LABELS
+        .iter()
+        .take(usize::from(inner.height))
+        .enumerate()
+        .map(|(index, label)| {
+            let color = if !menu_item_enabled(index, app) {
+                MUTED
+            } else {
+                Color::White
+            };
+            let style = Style::default()
+                .fg(color)
+                .bg(if index == menu.selected_item {
+                    SELECTED_BG
+                } else {
+                    Color::Reset
+                });
+            Line::from(Span::styled(format!(" {label}"), style))
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), inner);
+}
+
+pub fn file_index_at(area: Rect, scroll: usize, row: u16, col: u16) -> Option<usize> {
+    let [content, _, _] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let [list, _] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(content);
+    let left = list.x.saturating_add(1);
+    let right = list.x.saturating_add(list.width).saturating_sub(1);
+    let top = list.y.saturating_add(1);
+    let bottom = list.y.saturating_add(list.height).saturating_sub(1);
+    if col < left || col >= right || row < top || row >= bottom {
+        return None;
+    }
+    Some(scroll.saturating_add(usize::from(row - top)))
+}
+
+pub fn context_menu_item_at(area: Rect, anchor: (u16, u16), row: u16, col: u16) -> Option<usize> {
+    let menu = context_menu_rect(area, anchor);
+    if row <= menu.y
+        || row >= menu.y.saturating_add(menu.height).saturating_sub(1)
+        || col <= menu.x
+        || col >= menu.x.saturating_add(menu.width).saturating_sub(1)
+    {
+        return None;
+    }
+    let index = usize::from(row - menu.y - 1);
+    (index < 8).then_some(index)
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn right_panel_respects_height_limits_at_common_terminal_sizes() {
+        for (width, height) in [(80, 24), (120, 40), (200, 60)] {
+            let right = Rect::new(0, 0, width, height - 2);
+            let [waifu, widgets] = RightPanelLayout::new(right).areas(right);
+            assert!(u32::from(waifu.height) * 100 >= u32::from(right.height) * 55);
+            assert!(u32::from(waifu.height) * 100 <= u32::from(right.height) * 60);
+            assert!(widgets.height >= WIDGETS_MIN_HEIGHT);
+            assert_eq!(waifu.height + widgets.height, right.height);
+        }
+    }
+
+    #[test]
+    fn waifu_hit_area_tracks_terminal_sizes() {
+        for (width, height) in [(80, 24), (120, 40), (200, 60)] {
+            let area = waifu_rect(Rect::new(0, 0, width, height));
+            assert!(area.width > 0 && area.height > 0);
+            assert!(rect_contains(area, area.x, area.y));
+            assert!(!rect_contains(
+                area,
+                area.x.saturating_add(area.width),
+                area.y
+            ));
+        }
+    }
+
+    #[test]
+    fn short_terminal_gives_remaining_rows_to_widgets() {
+        let area = Rect::new(0, 0, 40, 8);
+        let [waifu, widgets] = RightPanelLayout::new(area).areas(area);
+        assert_eq!(waifu.height, 2);
+        assert_eq!(widgets.height, 6);
+    }
+
+    #[test]
+    fn file_hit_testing_accounts_for_borders_header_and_scroll() {
+        let area = Rect::new(0, 0, 80, 24);
+        assert_eq!(file_index_at(area, 10, 2, 2), Some(11));
+        assert_eq!(file_index_at(area, 10, 0, 2), None);
+        assert_eq!(file_index_at(area, 10, 2, 0), None);
+        assert_eq!(file_index_at(area, 10, 22, 2), None);
+        assert_eq!(file_index_at(area, 10, 2, 41), None);
+    }
+
+    #[test]
+    fn context_menu_clamps_to_small_and_bottom_right_areas() {
+        let area = Rect::new(0, 0, 80, 24);
+        assert_eq!(context_menu_rect(area, (79, 23)), Rect::new(60, 12, 20, 12));
+        assert_eq!(
+            context_menu_rect(Rect::new(0, 0, 8, 5), (7, 4)),
+            Rect::new(0, 0, 8, 5)
+        );
+        assert_eq!(context_menu_item_at(area, (79, 23), 13, 61), Some(0));
+        assert_eq!(context_menu_item_at(area, (79, 23), 12, 60), None);
+    }
+
+    #[test]
+    fn paste_is_disabled_without_internal_clipboard() {
+        let app = App::new(std::env::temp_dir(), None).expect("temp dir is readable");
+        assert!(!menu_item_enabled(3, &app));
+    }
+
+    #[test]
+    fn menu_actions_map_to_existing_keyboard_actions() {
+        assert_eq!(menu_action(0), Some(MenuAction::Open));
+        assert_eq!(menu_action(4), Some(MenuAction::Rename));
+        assert_eq!(menu_action(7), Some(MenuAction::Cancel));
+        assert_eq!(menu_action(8), None);
+    }
 }
 
 /// Punto de composición para futuros widgets del panel derecho.
@@ -409,34 +689,6 @@ fn middle_truncate(value: &str, max_width: usize) -> String {
         right_width += width;
     }
     format!("{left}…{right}")
-}
-
-/// Convierte la posición del ratón en una fila de la lista, ignorando borde y cabecera.
-pub fn file_list_index(area: Rect, x: u16, y: u16) -> Option<usize> {
-    let [content_area, _, _] = Layout::vertical([
-        Constraint::Min(0),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    let [file_area, _] =
-        Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
-            .areas(content_area);
-
-    let left = file_area.x.saturating_add(1);
-    let right = file_area
-        .x
-        .saturating_add(file_area.width)
-        .saturating_sub(1);
-    let first_row = file_area.y.saturating_add(1);
-    let bottom = file_area
-        .y
-        .saturating_add(file_area.height)
-        .saturating_sub(1);
-    if x < left || x >= right || y < first_row || y >= bottom {
-        return None;
-    }
-    Some(usize::from(y - first_row))
 }
 
 fn entry_style(name: &str, app: &App) -> Style {
