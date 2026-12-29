@@ -1,3 +1,5 @@
+//! Application entry point, terminal lifecycle, and input event dispatch.
+
 mod app;
 mod config;
 mod ui;
@@ -24,10 +26,14 @@ use crossterm::{
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 
-/// Restaura la terminal incluso al salir por error o por un panic que desenrolle.
+/// Restores the terminal when the application exits or unwinds after a panic.
 struct TerminalGuard;
 
 impl TerminalGuard {
+    /// Enters raw mode and the alternate screen, enabling mouse capture.
+    ///
+    /// Returns an error if terminal setup fails. Raw mode is disabled if
+    /// configuring the alternate screen fails.
     fn enter() -> Result<Self> {
         enable_raw_mode()?;
         if let Err(error) = execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture) {
@@ -39,12 +45,16 @@ impl TerminalGuard {
 }
 
 impl Drop for TerminalGuard {
+    /// Restores normal terminal mode and disables mouse capture.
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
     }
 }
 
+/// Initializes terminal handling and runs the file manager.
+///
+/// Returns an error if setup or the application event loop fails.
 fn main() -> Result<()> {
     color_eyre::install()?;
     let previous_hook = panic::take_hook();
@@ -62,11 +72,14 @@ fn main() -> Result<()> {
     terminal.clear()?;
     let result = run_app(&mut terminal, &mut app, &mut config, &mut image_preview);
 
-    // Cierra el backend antes de que TerminalGuard restaure el modo normal.
+    // Close the backend before TerminalGuard restores normal terminal mode.
     drop(terminal);
     result
 }
 
+/// Draws the interface and dispatches keyboard and mouse events until exit.
+///
+/// Returns an error when terminal event polling, drawing, or an action fails.
 fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
@@ -171,8 +184,8 @@ fn run_app(
                         #[cfg(feature = "voice")]
                         KeyCode::Char('v') => {
                             match run_voice_command_with_normal_terminal(terminal)? {
-                                Ok(Some(comando)) => {
-                                    if app.procesar_comando_voz(&comando) {
+                                Ok(Some(command)) => {
+                                    if app.procesar_comando_voz(&command) {
                                         return Ok(());
                                     }
                                 }
@@ -251,8 +264,8 @@ fn run_app(
                         ui::file_index_at(area, app.list_offset(), mouse.row, mouse.column)
                             .filter(|index| *index < app.entries().len())
                     {
-                        // El clic sencillo actualiza el resaltado; el doble clic abre
-                        // exactamente el mismo índice que acaba de quedar seleccionado.
+                        // A single click updates the highlight; a double click opens
+                        // the same index that has just been selected.
                         app.select_entry(index);
                         if !is_double_click {
                             app.start_drag(index);
@@ -292,6 +305,9 @@ fn run_app(
     }
 }
 
+/// Applies an actionable keyboard event to the application state.
+///
+/// Returns an error when terminal operations required by the action fail.
 fn dispatch_key(
     code: KeyCode,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
@@ -336,6 +352,10 @@ fn dispatch_key(
     Ok(())
 }
 
+/// Sets or clears the Waifu image and persists the corresponding configuration.
+///
+/// Returns a user-facing error when the image is unsupported, cannot be loaded,
+/// or the configuration cannot be saved.
 fn set_logo_from_path(
     path: Option<&Path>,
     app: &mut App,
@@ -371,6 +391,10 @@ fn set_logo_from_path(
 }
 
 #[cfg(feature = "voice")]
+/// Runs voice recognition while temporarily restoring normal terminal mode.
+///
+/// Returns an outer error if terminal mode cannot be changed and an inner I/O
+/// result from the voice recognizer.
 fn run_voice_command_with_normal_terminal(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
 ) -> Result<io::Result<Option<String>>> {
@@ -380,7 +404,7 @@ fn run_voice_command_with_normal_terminal(
         return Err(error.into());
     }
 
-    let comando = voice::listen_command();
+    let command = voice::listen_command();
     let restore_result = (|| -> Result<()> {
         enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen)?;
@@ -388,9 +412,13 @@ fn run_voice_command_with_normal_terminal(
         Ok(())
     })();
     restore_result?;
-    Ok(comando)
+    Ok(command)
 }
 
+/// Prompts for an image path while the terminal is in normal input mode.
+///
+/// Returns the entered path, or `None` when the input is empty. Returns an
+/// error if terminal mode cannot be changed or standard input cannot be read.
 fn prompt_logo_path(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
 ) -> Result<Option<String>> {
