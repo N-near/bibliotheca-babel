@@ -14,7 +14,7 @@ Bibliotheca Babel is a keyboard-driven file manager with a terminal user interfa
 - Drag a supported image from a file-list row onto the Waifu panel to change and persist the logo. Hovering over Waifu shows a drop hint. Unsupported formats or unreadable images leave the current logo unchanged; dropping elsewhere cancels the operation.
 - Right-click a file-list row to open a contextual menu. Use **Up**/**Down** and **Enter**, or its shortcuts: **Enter** open, **y** copy, **x** cut, **p** paste, **r** rename, **d** delete, and **n** new directory. Disabled actions are dimmed. Press **Esc** or click outside to close the menu.
 - Image previews preserve aspect ratio. When the terminal has no supported graphics protocol, the Waifu panel displays an explanatory placeholder. The renderer supports Kitty, iTerm2, and Sixel protocols.
-- Press **q** to quit and restore the terminal. The optional Cargo feature `voice` enables the **v** voice command path; it requires the project's `escuchar.py` and `venv/bin/python3` setup.
+- Press **q** to quit and restore the terminal. The optional Cargo feature `voice` enables the **v** voice command path; it requires the project's `voice.py` and `venv/bin/python3` setup.
 
 The mouse features require a terminal that reports mouse events. Drag and drop is internal to the TUI: crossterm does not provide a portable event for dropping files from the host operating system onto the terminal.
 

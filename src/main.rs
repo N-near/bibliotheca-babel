@@ -169,18 +169,20 @@ fn run_app(
                             terminal.clear()?;
                         }
                         #[cfg(feature = "voice")]
-                        KeyCode::Char('v') => match escuchar_con_terminal_normal(terminal)? {
-                            Ok(Some(comando)) => {
-                                if app.procesar_comando_voz(&comando) {
-                                    return Ok(());
+                        KeyCode::Char('v') => {
+                            match run_voice_command_with_normal_terminal(terminal)? {
+                                Ok(Some(comando)) => {
+                                    if app.procesar_comando_voz(&comando) {
+                                        return Ok(());
+                                    }
                                 }
+                                Ok(None) => {}
+                                Err(error) => app.show_status(friendly_io_error(
+                                    &error,
+                                    "iniciar el reconocimiento de voz",
+                                )),
                             }
-                            Ok(None) => {}
-                            Err(error) => app.show_status(friendly_io_error(
-                                &error,
-                                "iniciar el reconocimiento de voz",
-                            )),
-                        },
+                        }
                         #[cfg(not(feature = "voice"))]
                         KeyCode::Char('v') => {}
                         _ => {}
@@ -369,7 +371,7 @@ fn set_logo_from_path(
 }
 
 #[cfg(feature = "voice")]
-fn escuchar_con_terminal_normal(
+fn run_voice_command_with_normal_terminal(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
 ) -> Result<io::Result<Option<String>>> {
     disable_raw_mode()?;
@@ -378,7 +380,7 @@ fn escuchar_con_terminal_normal(
         return Err(error.into());
     }
 
-    let comando = voice::escuchar_comando();
+    let comando = voice::listen_command();
     let restore_result = (|| -> Result<()> {
         enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen)?;

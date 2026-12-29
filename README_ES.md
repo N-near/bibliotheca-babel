@@ -14,7 +14,7 @@ Bibliotheca Babel es un gestor de archivos con interfaz de terminal (TUI), escri
 - Arrastra una imagen compatible desde una fila de la lista y suéltala sobre Waifu para cambiar y guardar el logo. Al pasar sobre Waifu aparece una indicación. Un formato no compatible o una imagen ilegible deja intacto el logo actual; soltar en otra zona cancela la operación.
 - El escalado de imágenes conserva la proporción. Si la terminal no tiene un protocolo gráfico compatible, el panel Waifu muestra un texto explicativo. El renderizador admite los protocolos Kitty, iTerm2 y Sixel.
 - Haz clic derecho sobre una fila de la lista para abrir el menú contextual. Usa **Arriba**/**Abajo** y **Enter**, o sus atajos: **Enter** abrir, **y** copiar, **x** cortar, **p** pegar, **r** renombrar, **d** eliminar y **n** crear carpeta. Las acciones no disponibles aparecen atenuadas. Presiona **Esc** o haz clic fuera para cerrar el menú.
-- Presiona **q** para salir y restaurar la terminal. La feature Cargo opcional `voice` habilita la ruta de comandos por voz con **v**; requiere preparar `escuchar.py` y `venv/bin/python3` del proyecto.
+- Presiona **q** para salir y restaurar la terminal. La feature Cargo opcional `voice` habilita la ruta de comandos por voz con **v**; requiere preparar `voice.py` y `venv/bin/python3` del proyecto.
 
 Las funciones de ratón requieren una terminal que reporte sus eventos. El arrastre es interno a la TUI: crossterm no ofrece un evento portable para soltar archivos del sistema operativo sobre la terminal.
 
