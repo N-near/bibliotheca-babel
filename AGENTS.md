@@ -24,12 +24,14 @@ CI en GitHub Actions exige: `cargo fmt -- --check`, `cargo clippy --all-targets 
 - Los módulos deben tener un doc comment `//!` al inicio explicando su responsabilidad.
 - No dejar funciones públicas sin doc comment.
 
-## Deuda técnica conocida (a resolver por fases)
-- Hay identificadores y comentarios en español mezclados con inglés en `src/`. Deben migrarse a inglés de forma incremental, archivo por archivo, sin romper comportamiento ni tests.
-- Al renombrar, actualizar tests y cualquier referencia. No hacer un refactor masivo de golpe si implica tocar muchos módulos a la vez; dividir en tareas pequeñas y verificables.
+## Deuda técnica conocida
+- [x] Migración de identificadores y comentarios a inglés en `src/` — completada
+      (`config`, `voice`, `main`, `app`, `ui`). No reintroducir identificadores en
+      español; los textos de UI y frases de voz permanecen en español por decisión
+      de producto.
 
 ## Comandos de verificación
-Antes de dar una tarea por terminada, ejecutar en este orden:
+
 1. `cargo check`
 2. `cargo fmt -- --check`
 3. `cargo clippy --all-targets -- -D warnings`
