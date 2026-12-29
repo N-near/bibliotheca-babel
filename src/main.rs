@@ -185,7 +185,7 @@ fn run_app(
                         KeyCode::Char('v') => {
                             match run_voice_command_with_normal_terminal(terminal)? {
                                 Ok(Some(command)) => {
-                                    if app.procesar_comando_voz(&command) {
+                                    if app.process_voice_command(&command) {
                                         return Ok(());
                                     }
                                 }

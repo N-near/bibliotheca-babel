@@ -675,7 +675,7 @@ fn middle_truncate(value: &str, max_width: usize) -> String {
 }
 
 fn entry_style(name: &str, app: &App) -> Style {
-    let color = if name.starts_with('.') && app.mostrar_ocultos() {
+    let color = if name.starts_with('.') && app.show_hidden() {
         Color::DarkGray
     } else {
         Color::Rgb(220, 218, 210)
