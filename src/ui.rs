@@ -454,79 +454,62 @@ pub fn context_menu_item_at(area: Rect, anchor: (u16, u16), row: u16, col: u16) 
     (index < 8).then_some(index)
 }
 
-#[cfg(test)]
-mod layout_tests {
-    use super::*;
-
-    #[test]
-    fn right_panel_respects_height_limits_at_common_terminal_sizes() {
-        for (width, height) in [(80, 24), (120, 40), (200, 60)] {
-            let right = Rect::new(0, 0, width, height - 2);
-            let [waifu, widgets] = RightPanelLayout::new(right).areas(right);
-            assert!(u32::from(waifu.height) * 100 >= u32::from(right.height) * 55);
-            assert!(u32::from(waifu.height) * 100 <= u32::from(right.height) * 60);
-            assert!(widgets.height >= WIDGETS_MIN_HEIGHT);
-            assert_eq!(waifu.height + widgets.height, right.height);
-        }
+#[test]
+fn waifu_hit_area_tracks_terminal_sizes() {
+    for (width, height) in [(80, 24), (120, 40), (200, 60)] {
+        let area = waifu_rect(Rect::new(0, 0, width, height));
+        assert!(area.width > 0 && area.height > 0);
+        assert!(rect_contains(area, area.x, area.y));
+        assert!(!rect_contains(
+            area,
+            area.x.saturating_add(area.width),
+            area.y
+        ));
     }
+}
 
-    #[test]
-    fn waifu_hit_area_tracks_terminal_sizes() {
-        for (width, height) in [(80, 24), (120, 40), (200, 60)] {
-            let area = waifu_rect(Rect::new(0, 0, width, height));
-            assert!(area.width > 0 && area.height > 0);
-            assert!(rect_contains(area, area.x, area.y));
-            assert!(!rect_contains(
-                area,
-                area.x.saturating_add(area.width),
-                area.y
-            ));
-        }
-    }
+#[test]
+fn short_terminal_gives_remaining_rows_to_widgets() {
+    let area = Rect::new(0, 0, 40, 8);
+    let [waifu, widgets] = RightPanelLayout::new(area).areas(area);
+    assert_eq!(waifu.height, 2);
+    assert_eq!(widgets.height, 6);
+}
 
-    #[test]
-    fn short_terminal_gives_remaining_rows_to_widgets() {
-        let area = Rect::new(0, 0, 40, 8);
-        let [waifu, widgets] = RightPanelLayout::new(area).areas(area);
-        assert_eq!(waifu.height, 2);
-        assert_eq!(widgets.height, 6);
-    }
+#[test]
+fn file_hit_testing_accounts_for_borders_header_and_scroll() {
+    let area = Rect::new(0, 0, 80, 24);
+    assert_eq!(file_index_at(area, 10, 2, 2), Some(11));
+    assert_eq!(file_index_at(area, 10, 0, 2), None);
+    assert_eq!(file_index_at(area, 10, 2, 0), None);
+    assert_eq!(file_index_at(area, 10, 22, 2), None);
+    assert_eq!(file_index_at(area, 10, 2, 41), None);
+}
 
-    #[test]
-    fn file_hit_testing_accounts_for_borders_header_and_scroll() {
-        let area = Rect::new(0, 0, 80, 24);
-        assert_eq!(file_index_at(area, 10, 2, 2), Some(11));
-        assert_eq!(file_index_at(area, 10, 0, 2), None);
-        assert_eq!(file_index_at(area, 10, 2, 0), None);
-        assert_eq!(file_index_at(area, 10, 22, 2), None);
-        assert_eq!(file_index_at(area, 10, 2, 41), None);
-    }
+#[test]
+fn context_menu_clamps_to_small_and_bottom_right_areas() {
+    let area = Rect::new(0, 0, 80, 24);
+    assert_eq!(context_menu_rect(area, (79, 23)), Rect::new(60, 12, 20, 12));
+    assert_eq!(
+        context_menu_rect(Rect::new(0, 0, 8, 5), (7, 4)),
+        Rect::new(0, 0, 8, 5)
+    );
+    assert_eq!(context_menu_item_at(area, (79, 23), 13, 61), Some(0));
+    assert_eq!(context_menu_item_at(area, (79, 23), 12, 60), None);
+}
 
-    #[test]
-    fn context_menu_clamps_to_small_and_bottom_right_areas() {
-        let area = Rect::new(0, 0, 80, 24);
-        assert_eq!(context_menu_rect(area, (79, 23)), Rect::new(60, 12, 20, 12));
-        assert_eq!(
-            context_menu_rect(Rect::new(0, 0, 8, 5), (7, 4)),
-            Rect::new(0, 0, 8, 5)
-        );
-        assert_eq!(context_menu_item_at(area, (79, 23), 13, 61), Some(0));
-        assert_eq!(context_menu_item_at(area, (79, 23), 12, 60), None);
-    }
+#[test]
+fn paste_is_disabled_without_internal_clipboard() {
+    let app = App::new(std::env::temp_dir(), None).expect("temp dir is readable");
+    assert!(!menu_item_enabled(3, &app));
+}
 
-    #[test]
-    fn paste_is_disabled_without_internal_clipboard() {
-        let app = App::new(std::env::temp_dir(), None).expect("temp dir is readable");
-        assert!(!menu_item_enabled(3, &app));
-    }
-
-    #[test]
-    fn menu_actions_map_to_existing_keyboard_actions() {
-        assert_eq!(menu_action(0), Some(MenuAction::Open));
-        assert_eq!(menu_action(4), Some(MenuAction::Rename));
-        assert_eq!(menu_action(7), Some(MenuAction::Cancel));
-        assert_eq!(menu_action(8), None);
-    }
+#[test]
+fn menu_actions_map_to_existing_keyboard_actions() {
+    assert_eq!(menu_action(0), Some(MenuAction::Open));
+    assert_eq!(menu_action(4), Some(MenuAction::Rename));
+    assert_eq!(menu_action(7), Some(MenuAction::Cancel));
+    assert_eq!(menu_action(8), None);
 }
 
 /// Punto de composición para futuros widgets del panel derecho.
@@ -717,5 +700,22 @@ fn file_marker(name: &str, app: &App) -> (String, Color) {
         Some("txt" | "md") => ("📝".to_string(), Color::White),
         Some("zip" | "tar" | "rar") => ("📦".to_string(), Color::Yellow),
         _ => ("📎".to_string(), Color::DarkGray),
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn right_panel_respects_height_limits_at_common_terminal_sizes() {
+        for (width, height) in [(80, 24), (120, 40), (200, 60)] {
+            let right = Rect::new(0, 0, width, height - 2);
+            let [waifu, widgets] = RightPanelLayout::new(right).areas(right);
+            assert!(u32::from(waifu.height) * 100 >= u32::from(right.height) * 55);
+            assert!(u32::from(waifu.height) * 100 <= u32::from(right.height) * 60);
+            assert!(widgets.height >= WIDGETS_MIN_HEIGHT);
+            assert_eq!(waifu.height + widgets.height, right.height);
+        }
     }
 }
