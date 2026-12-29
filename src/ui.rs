@@ -1,3 +1,5 @@
+//! Terminal rendering, layout calculations, and UI hit testing.
+
 use std::{
     fs,
     io::{self, IsTerminal},
@@ -32,6 +34,7 @@ struct RightPanelLayout {
 }
 
 impl RightPanelLayout {
+    /// Calculates panel heights while preserving the minimum widget area.
     fn new(area: Rect) -> Self {
         // Reserve the minimum widget space before applying the proportional
         // waifu height, so short terminals remain usable.
@@ -50,11 +53,13 @@ impl RightPanelLayout {
         }
     }
 
+    /// Splits an area into the Waifu and widgets panels.
     fn areas(&self, area: Rect) -> [Rect; 2] {
         Layout::vertical(self.constraints).areas(area)
     }
 }
 
+/// Returns the screen area occupied by the Waifu panel.
 pub fn waifu_rect(area: Rect) -> Rect {
     let [content, _, _] = Layout::vertical([
         Constraint::Min(0),
@@ -67,6 +72,7 @@ pub fn waifu_rect(area: Rect) -> Rect {
     RightPanelLayout::new(right).areas(right)[0]
 }
 
+/// Returns whether the given screen coordinate falls inside a rectangle.
 pub fn rect_contains(area: Rect, col: u16, row: u16) -> bool {
     col >= area.x
         && col < area.x.saturating_add(area.width)
@@ -74,6 +80,7 @@ pub fn rect_contains(area: Rect, col: u16, row: u16) -> bool {
         && row < area.y.saturating_add(area.height)
 }
 
+/// Cached image protocols and errors for the Waifu and file preview panels.
 pub struct ImagePreview {
     picker: Option<Picker>,
     protocol: Option<StatefulProtocol>,
@@ -84,14 +91,17 @@ pub struct ImagePreview {
 }
 
 impl ImagePreview {
-    /// Detecta el protocolo una vez antes de que el bucle empiece a consumir eventos.
+    /// Detects the terminal image protocol and initializes the optional preview.
+    ///
+    /// The protocol is detected once before the event loop starts consuming
+    /// events. If `path` is `None`, the Waifu preview is marked unavailable.
     pub fn new(path: Option<&str>) -> Self {
         let picker = if io::stdin().is_terminal() && io::stdout().is_terminal() {
             match Picker::from_query_stdio() {
                 Ok(picker) => Some(picker),
                 Err(_) => {
-                    // ratatui-image 8.1.1 ya no ofrece from_termios(); from_fontsize
-                    // es su fallback disponible y deduce el protocolo desde el entorno.
+                    // ratatui-image 8.1.1 no longer provides from_termios(); from_fontsize
+                    // is the available fallback and infers the protocol from the environment.
                     let picker = Picker::from_fontsize((10, 20));
                     Some(picker)
                 }
@@ -111,6 +121,7 @@ impl ImagePreview {
         preview
     }
 
+    /// Loads or clears the Waifu image preview and records any display error.
     pub fn load(&mut self, path: Option<&str>) {
         self.protocol = None;
         self.error = None;
@@ -132,6 +143,10 @@ impl ImagePreview {
         }
     }
 
+    /// Decodes an image and prepares its terminal rendering protocol.
+    ///
+    /// Returns an error if the image cannot be opened or decoded. Returns `None`
+    /// for the protocol when no interactive terminal picker is available.
     pub fn prepare(
         &self,
         path: &Path,
@@ -143,6 +158,7 @@ impl ImagePreview {
             .map(|picker| picker.new_resize_protocol(image)))
     }
 
+    /// Applies a prepared protocol and updates the preview error state.
     pub fn apply_prepared(&mut self, protocol: Option<StatefulProtocol>) {
         self.protocol = protocol;
         self.error = if self.protocol.is_none() {
@@ -152,6 +168,7 @@ impl ImagePreview {
         };
     }
 
+    /// Loads the file preview when its selected path changes.
     fn load_file_preview(&mut self, path: Option<&Path>) {
         let new_path = path.map(Path::to_path_buf);
         if self.loaded_file == new_path {
@@ -174,6 +191,9 @@ impl ImagePreview {
     }
 }
 
+/// Decodes an image and creates a protocol using the terminal picker.
+///
+/// Returns an error when the image cannot be opened or decoded.
 fn load_protocol(
     picker: &Picker,
     path: &str,
@@ -182,6 +202,9 @@ fn load_protocol(
     Ok(picker.new_resize_protocol(image))
 }
 
+/// Opens and decodes an image while limiting its dimensions and allocation size.
+///
+/// Returns an error if the file cannot be opened or decoded within those limits.
 fn decode_image(path: &Path) -> Result<image::DynamicImage, Box<dyn std::error::Error>> {
     let mut reader = image::ImageReader::open(path)?;
     let mut limits = image::Limits::default();
@@ -192,6 +215,7 @@ fn decode_image(path: &Path) -> Result<image::DynamicImage, Box<dyn std::error::
     Ok(reader.decode()?)
 }
 
+/// Renders the file list, previews, status prompts, and context menu.
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePreview) {
     let [content_area, prompt_area, footer_area] = Layout::vertical([
         Constraint::Min(0),
@@ -219,7 +243,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePrevi
             let (icon, icon_color) = file_marker(name, app);
             let icon_padding = " ".repeat(ICON_COLUMN_WIDTH.saturating_sub(icon.width()));
             ListItem::new(Line::from(vec![
-                // Compensa la celda que ocupa el indicador solo en la fila seleccionada.
+                // Account for the marker cell only on the selected row.
                 Span::raw(" "),
                 Span::styled(icon, Style::default().fg(icon_color)),
                 Span::raw(icon_padding),
@@ -279,7 +303,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePrevi
     };
     frame.render_widget(Paragraph::new(footer).style(footer_style), footer_area);
 
-    // El panel derecho se dibuja al final y queda dividido en Waifu y widgets.
+    // Draw the right panel last and divide it into Waifu and widgets.
     let [waifu_area, widgets_area] = RightPanelLayout::new(waifu_area).areas(waifu_area);
     let image_block = panel_block(" Waifu ", app.drag_over_waifu())
         .title_style(Style::default().fg(Color::Rgb(194, 156, 205)));
@@ -354,6 +378,7 @@ const MENU_LABELS: [&str; 10] = [
     "",
 ];
 
+/// Maps a context menu item index to its action.
 pub fn menu_action(index: usize) -> Option<MenuAction> {
     [
         MenuAction::Open,
@@ -369,6 +394,7 @@ pub fn menu_action(index: usize) -> Option<MenuAction> {
     .copied()
 }
 
+/// Returns whether the context menu item is currently available.
 pub fn menu_item_enabled(index: usize, app: &App) -> bool {
     match menu_action(index) {
         Some(MenuAction::Paste) => app.can_paste(),
@@ -378,6 +404,7 @@ pub fn menu_item_enabled(index: usize, app: &App) -> bool {
     }
 }
 
+/// Calculates a context menu rectangle clamped to the screen area.
 fn context_menu_rect(area: Rect, anchor: (u16, u16)) -> Rect {
     let width = area.width.min(20);
     let height = area.height.min(12);
@@ -390,6 +417,7 @@ fn context_menu_rect(area: Rect, anchor: (u16, u16)) -> Rect {
     Rect::new(x.max(area.x), y.max(area.y), width, height)
 }
 
+/// Renders the open context menu and highlights its selected item.
 fn render_context_menu(frame: &mut Frame<'_>, app: &App) {
     let Some(menu) = app.context_menu() else {
         return;
@@ -422,6 +450,8 @@ fn render_context_menu(frame: &mut Frame<'_>, app: &App) {
     frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), inner);
 }
 
+/// Returns the file-list entry index at a screen coordinate, accounting for
+/// borders, the header, and the current scroll offset.
 pub fn file_index_at(area: Rect, scroll: usize, row: u16, col: u16) -> Option<usize> {
     let [content, _, _] = Layout::vertical([
         Constraint::Min(0),
@@ -441,6 +471,7 @@ pub fn file_index_at(area: Rect, scroll: usize, row: u16, col: u16) -> Option<us
     Some(scroll.saturating_add(usize::from(row - top)))
 }
 
+/// Returns the context menu item index at a screen coordinate, if any.
 pub fn context_menu_item_at(area: Rect, anchor: (u16, u16), row: u16, col: u16) -> Option<usize> {
     let menu = context_menu_rect(area, anchor);
     if row <= menu.y
@@ -512,7 +543,7 @@ fn menu_actions_map_to_existing_keyboard_actions() {
     assert_eq!(menu_action(8), None);
 }
 
-/// Punto de composición para futuros widgets del panel derecho.
+/// Composition point for widgets in the right-side panel.
 fn render_widgets(frame: &mut Frame<'_>, area: Rect) {
     let block = panel_block(" Widgets ", false);
     let inner = block.inner(area);
@@ -528,6 +559,7 @@ fn render_widgets(frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(clock, inner);
 }
 
+/// Creates a consistently styled panel block with the requested focus state.
 fn panel_block(title: &str, focused: bool) -> Block<'static> {
     let border = if focused { ACCENT } else { BORDER };
     Block::default()
@@ -538,6 +570,7 @@ fn panel_block(title: &str, focused: bool) -> Block<'static> {
         .border_style(Style::default().fg(border))
 }
 
+/// Renders the selected file's image, text, or directory preview.
 fn render_file_preview(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -623,6 +656,7 @@ fn render_file_preview(
     );
 }
 
+/// Formats a path relative to the user's home directory when possible.
 fn display_path(path: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME") {
         let home = Path::new(&home);
@@ -636,6 +670,7 @@ fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// Truncates a string in the middle to fit a display width, preserving both ends.
 fn middle_truncate(value: &str, max_width: usize) -> String {
     if value.width() <= max_width {
         return value.to_string();
@@ -647,7 +682,7 @@ fn middle_truncate(value: &str, max_width: usize) -> String {
         return "…".to_string();
     }
 
-    let remaining = max_width - 1; // reserva una celda para la elipsis
+    let remaining = max_width - 1; // Reserve one cell for the ellipsis.
     let left_budget = remaining.div_ceil(2);
     let right_budget = remaining / 2;
     let mut left = String::new();
@@ -674,6 +709,7 @@ fn middle_truncate(value: &str, max_width: usize) -> String {
     format!("{left}…{right}")
 }
 
+/// Returns the text style for a file-list entry.
 fn entry_style(name: &str, app: &App) -> Style {
     let color = if name.starts_with('.') && app.show_hidden() {
         Color::DarkGray
@@ -684,7 +720,7 @@ fn entry_style(name: &str, app: &App) -> Style {
     Style::default().fg(color)
 }
 
-/// Devuelve un emoji y su color; el ancho se mide como secuencia Unicode completa.
+/// Returns an emoji and its color, measuring the complete Unicode sequence width.
 fn file_marker(name: &str, app: &App) -> (String, Color) {
     if app.is_dir(name) {
         return ("📁".to_string(), Color::Cyan);
