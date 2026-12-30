@@ -94,6 +94,41 @@ fn run_app(
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     let mut code = key.code;
+                    if app.move_mode_active() {
+                        match code {
+                            KeyCode::Esc if app.move_confirmation_pending() => {
+                                app.answer_move_confirmation(false)
+                            }
+                            KeyCode::Esc if app.move_manual_input() => app.cancel_move_path_input(),
+                            KeyCode::Esc => app.cancel_move(),
+                            KeyCode::Char('s' | 'S') if app.move_confirmation_pending() => {
+                                app.answer_move_confirmation(true)
+                            }
+                            KeyCode::Char('n' | 'N') if app.move_confirmation_pending() => {
+                                app.answer_move_confirmation(false)
+                            }
+                            KeyCode::Up => app.move_destination_selection(false),
+                            KeyCode::Down => app.move_destination_selection(true),
+                            KeyCode::Backspace if app.move_manual_input() => {
+                                app.backspace_move_path()
+                            }
+                            KeyCode::Backspace => app.move_destination_parent(),
+                            KeyCode::Char('/') if !app.move_confirmation_pending() => {
+                                app.begin_move_path_input()
+                            }
+                            KeyCode::Char(ch) if app.move_manual_input() => app.edit_move_path(ch),
+                            KeyCode::Enter if app.move_manual_input() => app.submit_move_path(),
+                            KeyCode::Enter if app.move_confirmation_pending() => {
+                                app.answer_move_confirmation(false)
+                            }
+                            KeyCode::Enter => {
+                                app.confirm_move_destination(app.move_selected_destination())
+                            }
+                            KeyCode::Right => app.enter_move_destination(),
+                            _ => {}
+                        }
+                        continue;
+                    }
                     if code == KeyCode::Esc && app.dragging_file().is_some() {
                         app.cancel_drag();
                         continue;
@@ -156,7 +191,7 @@ fn run_app(
                             _ => {}
                         },
                         KeyCode::Char('q') => return Ok(()),
-                        KeyCode::Char('n' | 'r' | 'm' | 'd' | 'y' | 'x' | 'p') => {
+                        KeyCode::Char('n' | 'r' | 'm' | 'd' | 'y' | 'x' | 'p' | 't') => {
                             dispatch_key(code, terminal, app, config, image_preview)?
                         }
                         KeyCode::Up => app.move_selection(false),
@@ -198,6 +233,34 @@ fn run_app(
                         }
                         #[cfg(not(feature = "voice"))]
                         KeyCode::Char('v') => {}
+                        _ => {}
+                    }
+                }
+                Event::Paste(text) if app.move_manual_input() => {
+                    for character in text.chars() {
+                        app.edit_move_path(character);
+                    }
+                }
+                Event::Mouse(mouse) if app.move_mode_active() => {
+                    let size = terminal.size()?;
+                    let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                    let source_area = ui::move_source_area(area);
+                    let target = ui::move_destination_index_at(area, mouse.row, mouse.column);
+                    match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left)
+                            if ui::rect_contains(source_area, mouse.column, mouse.row) =>
+                        {
+                            app.start_move_drag()
+                        }
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            if let Some(index) = target {
+                                app.move_destination_selection_to(index);
+                            }
+                        }
+                        MouseEventKind::Drag(MouseButton::Left) => app.update_move_drag(target),
+                        MouseEventKind::Up(MouseButton::Left) if app.move_dragging() => {
+                            app.finish_move_drag(target)
+                        }
                         _ => {}
                     }
                 }
@@ -327,6 +390,7 @@ fn dispatch_key(
         KeyCode::Char('r') => app.begin_input(InputMode::Rename),
         KeyCode::Char('d') => app.request_delete(),
         KeyCode::Char('n') => app.begin_input(InputMode::CreateDirectory),
+        KeyCode::Char('t') => app.begin_move(),
         KeyCode::Up => app.move_selection(false),
         KeyCode::Down => app.move_selection(true),
         KeyCode::Backspace => {
