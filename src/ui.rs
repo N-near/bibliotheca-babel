@@ -297,7 +297,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePrevi
         )
     } else {
         (
-            "↑/↓ move · Enter open · Backspace parent · n new dir · r rename · y copy · x cut · p paste · d delete · right click: menu · q quit".to_string(),
+            "↑/↓ move · Enter open · Backspace parent · n new dir · r rename · t move · y copy · x cut · p paste · d delete · right click: menu · q quit".to_string(),
             Style::default().fg(MUTED),
         )
     };
@@ -363,6 +363,152 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePrevi
 
     render_widgets(frame, widgets_area);
     render_context_menu(frame, app);
+    render_move_modal(frame, app);
+}
+
+/// Returns the centered rectangle used by the move modal.
+fn move_modal_rect(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(4).min(72);
+    let height = area.height.saturating_sub(2).min(20);
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+/// Returns the source row used to start a move modal drag gesture.
+pub fn move_source_area(area: Rect) -> Rect {
+    let modal = move_modal_rect(area);
+    Rect::new(
+        modal.x.saturating_add(1),
+        modal.y.saturating_add(2),
+        modal.width.saturating_sub(2),
+        1,
+    )
+}
+
+/// Returns a destination row index under the given screen coordinate.
+pub fn move_destination_index_at(area: Rect, row: u16, col: u16) -> Option<usize> {
+    let modal = move_modal_rect(area);
+    let left = modal.x.saturating_add(2);
+    let right = modal.x.saturating_add(modal.width).saturating_sub(2);
+    let top = modal.y.saturating_add(6);
+    let bottom = modal.y.saturating_add(modal.height).saturating_sub(3);
+    if col >= left && col < right && row >= top && row < bottom {
+        Some(usize::from(row.saturating_sub(top)))
+    } else {
+        None
+    }
+}
+
+/// Renders destination navigation, manual path input, and collision confirmation.
+fn render_move_modal(frame: &mut Frame<'_>, app: &App) {
+    if app.move_state().is_none() {
+        return;
+    }
+    let area = move_modal_rect(frame.area());
+    frame.render_widget(Clear, area);
+    let block = panel_block(" Mover archivo ", true);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 5 || inner.width < 8 {
+        return;
+    }
+    let source = app
+        .move_source()
+        .map_or_else(String::new, |path| path.display().to_string());
+    frame.render_widget(
+        Paragraph::new(format!(
+            "Origen: {}",
+            middle_truncate(&source, usize::from(inner.width.saturating_sub(2)))
+        ))
+        .style(Style::default().fg(SELECTED_FG)),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let destination_title = format!(
+        "Destino actual: {}",
+        app.move_destination_dir()
+            .map_or_else(String::new, display_path)
+    );
+    frame.render_widget(
+        Paragraph::new(middle_truncate(
+            &destination_title,
+            usize::from(inner.width),
+        ))
+        .style(Style::default().fg(ACCENT)),
+        Rect::new(inner.x, inner.y.saturating_add(1), inner.width, 1),
+    );
+    if app.move_manual_input() {
+        frame.render_widget(
+            Paragraph::new(format!("Ruta destino: {}", app.move_manual_path()))
+                .style(Style::default().fg(SELECTED_FG)),
+            Rect::new(inner.x, inner.y.saturating_add(3), inner.width, 1),
+        );
+    }
+    let list_y = inner.y.saturating_add(4);
+    let list_height = inner.height.saturating_sub(6);
+    let items = app
+        .move_destinations()
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let name = if index == 0 {
+                "(esta carpeta)".to_string()
+            } else {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            };
+            let highlighted =
+                index == app.move_selected_destination() || app.move_drag_target() == Some(index);
+            ListItem::new(Line::from(Span::styled(
+                format!(" 📁 {name}"),
+                Style::default()
+                    .fg(if highlighted {
+                        SELECTED_FG
+                    } else {
+                        Color::White
+                    })
+                    .bg(if highlighted {
+                        SELECTED_BG
+                    } else {
+                        Color::Reset
+                    }),
+            )))
+        })
+        .collect::<Vec<_>>();
+    let mut list_state = ListState::default();
+    if !items.is_empty() {
+        list_state.select(Some(app.move_selected_destination()));
+    }
+    frame.render_stateful_widget(
+        List::new(items),
+        Rect::new(inner.x, list_y, inner.width, list_height),
+        &mut list_state,
+    );
+    let help = if app.move_confirmation_pending() {
+        "¿El destino ya existe? S intentar · N/Esc cancelar"
+    } else if app.move_manual_input() {
+        "Enter confirmar ruta · Esc volver"
+    } else {
+        "↑/↓ elegir · → entrar · Enter mover · Backspace subir · / ruta manual · Esc cancelar"
+    };
+    frame.render_widget(
+        Paragraph::new(help).style(Style::default().fg(if app.move_confirmation_pending() {
+            Color::Yellow
+        } else {
+            MUTED
+        })),
+        Rect::new(
+            inner.x,
+            inner.y.saturating_add(inner.height.saturating_sub(1)),
+            inner.width,
+            1,
+        ),
+    );
 }
 
 const MENU_LABELS: [&str; 10] = [
@@ -497,6 +643,13 @@ fn waifu_hit_area_tracks_terminal_sizes() {
             area.y
         ));
     }
+}
+
+#[test]
+fn move_destination_hit_testing_handles_small_modal_rows() {
+    let area = Rect::new(0, 0, 10, 5);
+    assert_eq!(move_destination_index_at(area, 0, 4), None);
+    assert_eq!(move_destination_index_at(area, 4, 4), None);
 }
 
 #[test]
