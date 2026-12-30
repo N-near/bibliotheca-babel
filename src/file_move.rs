@@ -29,6 +29,8 @@ pub enum MoveError {
     MoveIntoSelf,
     /// A destination directory matches a protected conventional folder name.
     SimilarFolderExists(PathBuf),
+    /// The source or destination is a critical system path.
+    ForbiddenPath(PathBuf),
     /// An I/O operation failed, with its action and path retained for display.
     Io {
         action: &'static str,
@@ -54,6 +56,13 @@ impl fmt::Display for MoveError {
                 "destination folder requires confirmation: {}",
                 path.display()
             ),
+            Self::ForbiddenPath(path) => {
+                write!(
+                    formatter,
+                    "moving through a critical system path is forbidden: {}",
+                    path.display()
+                )
+            }
             Self::Io {
                 action,
                 path,
@@ -85,6 +94,12 @@ impl Error for MoveError {
 /// `NeedsConfirmation` when the destination name is already occupied.
 /// Filesystem failures include the relevant action and path in `MoveError::Io`.
 pub fn move_path(src: &Path, dest_dir: &Path) -> Result<MoveOutcome, MoveError> {
+    if is_forbidden_path(src) {
+        return Err(MoveError::ForbiddenPath(src.to_path_buf()));
+    }
+    if is_forbidden_path(dest_dir) {
+        return Err(MoveError::ForbiddenPath(dest_dir.to_path_buf()));
+    }
     if src.parent() == Some(dest_dir) {
         return Ok(MoveOutcome::AlreadyThere);
     }
@@ -118,6 +133,21 @@ pub fn move_path(src: &Path, dest_dir: &Path) -> Result<MoveOutcome, MoveError> 
         }
         Err(error) => Err(io_error("move source", src, error)),
     }
+}
+
+/// Returns whether `path` is a critical system directory or one of its descendants.
+///
+/// The filesystem root itself is denied, while ordinary paths such as `/home`
+/// and `/tmp` remain available. Relative paths are never considered forbidden.
+pub fn is_forbidden_path(path: &Path) -> bool {
+    if path == Path::new("/") {
+        return true;
+    }
+    [
+        "/bin", "/sbin", "/etc", "/usr", "/var", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys",
+    ]
+    .iter()
+    .any(|protected| path.starts_with(protected))
 }
 
 fn io_error(action: &'static str, path: &Path, source: io::Error) -> MoveError {
@@ -299,7 +329,7 @@ fn remove_entry(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{move_path, MoveError, MoveOutcome};
+    use super::{is_forbidden_path, move_path, MoveError, MoveOutcome};
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -454,5 +484,44 @@ mod tests {
         ));
         assert!(source.exists());
         assert!(!dest.join("source").exists());
+    }
+
+    #[test]
+    fn forbidden_path_guard_matches_system_roots_and_descendants() {
+        for path in ["/", "/etc", "/usr/bin", "/proc/self", "/bin/tool"] {
+            assert!(
+                is_forbidden_path(Path::new(path)),
+                "{path} should be forbidden"
+            );
+        }
+        for path in ["/home/near/foo", "/tmp/foo", "relative/path", "etc/config"] {
+            assert!(
+                !is_forbidden_path(Path::new(path)),
+                "{path} should be allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn move_rejects_forbidden_source_and_destination_without_changes() {
+        let root = TestDirectory::new();
+        let source = root.path().join("source.txt");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).expect("destination should be created");
+        fs::write(&source, b"preserved").expect("source should be written");
+
+        assert!(matches!(
+            move_path(Path::new("/etc"), &destination),
+            Err(MoveError::ForbiddenPath(path)) if path == Path::new("/etc")
+        ));
+        assert!(matches!(
+            move_path(&source, Path::new("/usr")),
+            Err(MoveError::ForbiddenPath(path)) if path == Path::new("/usr")
+        ));
+        assert_eq!(
+            fs::read(&source).expect("source should remain"),
+            b"preserved"
+        );
+        assert!(!destination.join("source.txt").exists());
     }
 }

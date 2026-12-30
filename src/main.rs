@@ -1,6 +1,6 @@
 //! Application entry point, terminal lifecycle, and input event dispatch.
 
-mod app;
+pub mod app;
 mod config;
 mod ui;
 #[cfg(feature = "voice")]
@@ -95,11 +95,14 @@ fn run_app(
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     let mut code = key.code;
                     if app.move_mode_active() {
+                        // Esc clears the current confirmation, path input, or drag first; only an idle modal closes.
                         match code {
+                            KeyCode::Char('T') => app.cancel_move(),
                             KeyCode::Esc if app.move_confirmation_pending() => {
                                 app.answer_move_confirmation(false)
                             }
                             KeyCode::Esc if app.move_manual_input() => app.cancel_move_path_input(),
+                            KeyCode::Esc if app.move_dragging() => app.cancel_move_drag(),
                             KeyCode::Esc => app.cancel_move(),
                             KeyCode::Char('s' | 'S') if app.move_confirmation_pending() => {
                                 app.answer_move_confirmation(true)
@@ -117,6 +120,7 @@ fn run_app(
                                 app.begin_move_path_input()
                             }
                             KeyCode::Char(ch) if app.move_manual_input() => app.edit_move_path(ch),
+                            KeyCode::Char('t') => app.begin_move(),
                             KeyCode::Enter if app.move_manual_input() => app.submit_move_path(),
                             KeyCode::Enter if app.move_confirmation_pending() => {
                                 app.answer_move_confirmation(false)

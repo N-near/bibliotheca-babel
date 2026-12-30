@@ -55,15 +55,31 @@ pub struct App {
 
 /// Navigation and confirmation state for the file move modal.
 pub struct MoveState {
-    source: PathBuf,
+    source: Option<PathBuf>,
     destination_dir: PathBuf,
     destinations: Vec<PathBuf>,
     selected_destination: usize,
-    confirmation_pending: bool,
+    confirmation: Option<MoveConfirmation>,
     manual_input: bool,
     manual_path: String,
     dragging: bool,
     drag_target: Option<usize>,
+    moved: Vec<MovedEntry>,
+}
+
+#[derive(Clone, Debug)]
+enum MoveConfirmation {
+    Directory(PathBuf),
+    Collision,
+}
+
+/// A completed move recorded for the current move-mode session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovedEntry {
+    /// Path where the entry was located before this move.
+    pub original: PathBuf,
+    /// Path where the entry was located after this move.
+    pub current: PathBuf,
 }
 
 /// An action that can be selected from the context menu.
@@ -251,6 +267,9 @@ impl App {
 
     /// Opens the move modal for the selected entry and loads destination folders.
     pub fn begin_move(&mut self) {
+        if self.move_mode_active() {
+            return;
+        }
         let Some(source) = self.selected_path() else {
             self.set_status("No hay elemento seleccionado".into());
             return;
@@ -259,15 +278,16 @@ impl App {
             Ok(destinations) => {
                 self.context_menu = None;
                 self.move_state = Some(MoveState {
-                    source,
+                    source: Some(source),
                     destination_dir: self.current_dir.clone(),
                     destinations,
                     selected_destination: 0,
-                    confirmation_pending: false,
+                    confirmation: None,
                     manual_input: false,
                     manual_path: String::new(),
                     dragging: false,
                     drag_target: None,
+                    moved: Vec::new(),
                 });
             }
             Err(error) => self.set_status(friendly_io_error(&error, "listar destinos")),
@@ -281,7 +301,9 @@ impl App {
 
     /// Returns the source path selected for the active move operation.
     pub fn move_source(&self) -> Option<&Path> {
-        self.move_state.as_ref().map(|state| state.source.as_path())
+        self.move_state
+            .as_ref()
+            .and_then(|state| state.source.as_deref())
     }
 
     /// Returns the directory currently browsed by the move modal.
@@ -309,7 +331,21 @@ impl App {
     pub fn move_confirmation_pending(&self) -> bool {
         self.move_state
             .as_ref()
-            .is_some_and(|state| state.confirmation_pending)
+            .is_some_and(|state| state.confirmation.is_some())
+    }
+
+    /// Returns whether the active confirmation protects a directory move.
+    pub fn move_confirmation_is_directory(&self) -> bool {
+        self.move_state
+            .as_ref()
+            .is_some_and(|state| matches!(state.confirmation, Some(MoveConfirmation::Directory(_))))
+    }
+
+    /// Returns moves completed during this move-mode session.
+    pub fn moved_entries(&self) -> &[MovedEntry] {
+        self.move_state
+            .as_ref()
+            .map_or(&[], |state| state.moved.as_slice())
     }
 
     /// Returns whether the manual destination path input is active.
@@ -400,7 +436,7 @@ impl App {
             .and_then(|state| state.destinations.get(index))
             .cloned();
         if let Some(destination) = destination {
-            self.perform_move(&destination);
+            self.perform_move(&destination, false);
         }
     }
 
@@ -446,7 +482,7 @@ impl App {
             self.set_status("La ruta de destino no es un directorio válido".into());
             return;
         }
-        self.perform_move(&path);
+        self.perform_move(&path, false);
     }
 
     /// Starts the move modal's independent drag gesture.
@@ -475,23 +511,36 @@ impl App {
                 .cloned()
         });
         if let Some(destination) = destination {
-            self.perform_move(&destination);
+            self.perform_move(&destination, false);
+        }
+    }
+
+    /// Cancels the active move drag while keeping move mode open.
+    pub fn cancel_move_drag(&mut self) {
+        if let Some(state) = self.move_state.as_mut() {
+            state.dragging = false;
+            state.drag_target = None;
         }
     }
 
     /// Answers a pending name collision; overwrite remains unavailable in the move service.
     pub fn answer_move_confirmation(&mut self, yes: bool) {
-        if !self.move_confirmation_pending() {
+        let confirmation = self
+            .move_state
+            .as_mut()
+            .and_then(|state| state.confirmation.take());
+        let Some(confirmation) = confirmation else {
             return;
-        }
-        if yes {
-            self.set_status(
+        };
+        match (confirmation, yes) {
+            (MoveConfirmation::Directory(destination), true) => {
+                self.perform_move(&destination, true)
+            }
+            (MoveConfirmation::Collision, true) => self.set_status(
                 "No se puede sobrescribir: el servicio de movimiento no permite reemplazos".into(),
-            );
-        } else {
-            self.set_status("Movimiento cancelado".into());
+            ),
+            (_, false) => self.set_status("Movimiento cancelado".into()),
         }
-        self.cancel_move();
     }
 
     fn read_move_destinations(path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -515,26 +564,65 @@ impl App {
         Ok(destinations)
     }
 
-    fn perform_move(&mut self, destination: &Path) {
-        let Some(source) = self.move_state.as_ref().map(|state| state.source.clone()) else {
+    fn perform_move(&mut self, destination: &Path, directory_confirmed: bool) {
+        let Some(source) = self
+            .move_state
+            .as_ref()
+            .and_then(|state| state.source.clone())
+        else {
+            self.set_status("No hay otro elemento para mover".into());
             return;
         };
+        if !directory_confirmed {
+            match fs::symlink_metadata(&source) {
+                Ok(metadata) if metadata.is_dir() => {
+                    if let Some(state) = self.move_state.as_mut() {
+                        state.confirmation =
+                            Some(MoveConfirmation::Directory(destination.to_path_buf()));
+                    }
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.set_status(friendly_io_error(&error, "inspeccionar el origen"));
+                    return;
+                }
+            }
+        }
         match move_path(&source, destination) {
             Ok(MoveOutcome::NeedsConfirmation) => {
                 if let Some(state) = self.move_state.as_mut() {
-                    state.confirmation_pending = true;
+                    state.confirmation = Some(MoveConfirmation::Collision);
                 }
             }
             Ok(MoveOutcome::AlreadyThere) => {
-                self.cancel_move();
                 self.set_status("El archivo ya está en esa carpeta".into());
             }
             Ok(MoveOutcome::Moved | MoveOutcome::MovedCrossDevice) => {
-                self.cancel_move();
+                let name = source.file_name().map(PathBuf::from);
+                let destination_entries = Self::read_move_destinations(destination);
+                if let Some(state) = self.move_state.as_mut() {
+                    if let Some(name) = name {
+                        state.moved.push(MovedEntry {
+                            original: source.clone(),
+                            current: destination.join(name),
+                        });
+                    }
+                    state.confirmation = None;
+                    if let Ok(destinations) = destination_entries {
+                        state.destination_dir = destination.to_path_buf();
+                        state.destinations = destinations;
+                        state.selected_destination = 0;
+                    }
+                }
                 match Self::read_entries(&self.current_dir, self.show_hidden) {
                     Ok(entries) => {
                         self.entries = entries;
                         self.selected = self.selected.min(self.entries.len().saturating_sub(1));
+                        let next_source = self.selected_path();
+                        if let Some(state) = self.move_state.as_mut() {
+                            state.source = next_source;
+                        }
                         self.set_status("Archivo movido correctamente".into());
                     }
                     Err(error) => self.set_status(friendly_io_error(&error, "actualizar la lista")),
@@ -1099,8 +1187,14 @@ mod tests {
             app.edit_move_path(character);
         }
         app.submit_move_path();
-        assert!(!app.move_mode_active());
+        assert!(app.move_mode_active());
         assert!(destination.join("origin.txt").is_file());
+        assert_eq!(app.moved_entries().len(), 1);
+        assert_eq!(
+            app.moved_entries()[0].current,
+            destination.join("origin.txt")
+        );
+        app.cancel_move();
 
         let mut invalid_app = move_test_app(&root.0);
         invalid_app.begin_move();
@@ -1125,7 +1219,7 @@ mod tests {
         app.confirm_move_destination(1);
         assert!(app.move_confirmation_pending());
         app.answer_move_confirmation(false);
-        assert!(!app.move_mode_active());
+        assert!(app.move_mode_active());
         assert_eq!(
             std::fs::read(root.0.join("origin.txt")).expect("source should remain"),
             b"payload"
@@ -1134,6 +1228,7 @@ mod tests {
             std::fs::read(destination.join("origin.txt")).expect("destination should remain"),
             b"existing"
         );
+        app.cancel_move();
     }
 
     #[test]
@@ -1147,7 +1242,7 @@ mod tests {
         app.begin_move();
         app.confirm_move_destination(1);
         app.answer_move_confirmation(true);
-        assert!(!app.move_mode_active());
+        assert!(app.move_mode_active());
         assert_eq!(
             std::fs::read(root.0.join("origin.txt")).expect("source should remain"),
             b"payload"
@@ -1159,5 +1254,79 @@ mod tests {
         assert!(app
             .status_message()
             .is_some_and(|message| message.contains("no permite reemplazos")));
+        app.cancel_move();
+    }
+
+    #[test]
+    fn directory_move_requires_confirmation_and_no_keeps_files_unchanged() {
+        let root = MoveTestDirectory::new();
+        let source = root.0.join("folder");
+        let destination = root.0.join("destination");
+        std::fs::create_dir(&source).expect("source directory should be created");
+        std::fs::create_dir(&destination).expect("destination should be created");
+        let mut app = App::new(root.0.clone(), None).expect("test directory should load");
+        let source_index = app
+            .entries()
+            .iter()
+            .position(|name| name == "folder")
+            .expect("folder should be listed");
+        app.select_entry(source_index);
+        app.begin_move();
+        app.confirm_move_destination(1);
+        assert!(app.move_confirmation_pending());
+        assert!(app.move_confirmation_is_directory());
+        app.answer_move_confirmation(false);
+        assert!(app.move_mode_active());
+        assert!(source.is_dir());
+        assert!(!destination.join("folder").exists());
+        assert!(app.moved_entries().is_empty());
+        app.cancel_move();
+    }
+
+    #[test]
+    fn directory_move_yes_completes_and_keeps_mode_open() {
+        let root = MoveTestDirectory::new();
+        let source = root.0.join("folder");
+        let destination = root.0.join("destination");
+        std::fs::create_dir(&source).expect("source directory should be created");
+        std::fs::create_dir(&destination).expect("destination should be created");
+        let mut app = App::new(root.0.clone(), None).expect("test directory should load");
+        let source_index = app
+            .entries()
+            .iter()
+            .position(|name| name == "folder")
+            .expect("folder should be listed");
+        app.select_entry(source_index);
+        app.begin_move();
+        app.confirm_move_destination(1);
+        app.answer_move_confirmation(true);
+        assert!(app.move_mode_active());
+        assert!(!source.exists());
+        assert!(destination.join("folder").is_dir());
+        assert_eq!(app.moved_entries().len(), 1);
+        assert_eq!(app.moved_entries()[0].original, source);
+        assert_eq!(app.moved_entries()[0].current, destination.join("folder"));
+        app.cancel_move();
+    }
+
+    #[test]
+    fn move_mode_stays_open_and_records_multiple_file_moves() {
+        let root = MoveTestDirectory::new();
+        let destination = root.0.join("destination");
+        std::fs::create_dir(&destination).expect("destination should be created");
+        std::fs::write(root.0.join("a.txt"), b"a").expect("first source should be written");
+        std::fs::write(root.0.join("b.txt"), b"b").expect("second source should be written");
+        let mut app = App::new(root.0.clone(), None).expect("test directory should load");
+        app.begin_move();
+        app.confirm_move_destination(1);
+        assert!(app.move_mode_active());
+        assert_eq!(app.moved_entries().len(), 1);
+        app.begin_move();
+        app.confirm_move_destination(0);
+        assert!(app.move_mode_active());
+        assert_eq!(app.moved_entries().len(), 2);
+        assert!(destination.join("a.txt").exists());
+        assert!(destination.join("b.txt").exists());
+        app.cancel_move();
     }
 }

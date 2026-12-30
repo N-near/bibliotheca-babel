@@ -490,7 +490,11 @@ fn render_move_modal(frame: &mut Frame<'_>, app: &App) {
         &mut list_state,
     );
     let help = if app.move_confirmation_pending() {
-        "¿El destino ya existe? S intentar · N/Esc cancelar"
+        if app.move_confirmation_is_directory() {
+            "¿Mover esta carpeta? S/N · Esc cancelar"
+        } else {
+            "¿El destino ya existe? S intentar · N/Esc cancelar"
+        }
     } else if app.move_manual_input() {
         "Enter confirmar ruta · Esc volver"
     } else {
