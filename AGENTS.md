@@ -42,6 +42,15 @@ CI en GitHub Actions exige: `cargo fmt -- --check`, `cargo clippy --all-targets 
 - Nombres de tests en inglés, descriptivos (`parses_ipv6_and_ignores_bad_lines`, no `test1`).
 - Si un cambio toca lógica de FS o layout, añadir/actualizar tests que cubran el caso.
 
+### Ubicación de los tests
+- Los tests unitarios de un módulo viven en `src/<mod>/tests.rs` (submódulo
+  `#[cfg(test)] mod tests;` en `src/<mod>.rs`), nunca inline en el archivo de producción.
+- Los tests de integración de CLI van en `tests/`.
+- No crear un único `tests/` para todos los módulos; cada módulo mantiene su `tests.rs`.
+- Al añadir tests nuevos, colocarlos en el `tests.rs` del módulo correspondiente.
+- No añadir `#[cfg(test)] mod tests { ... }` inline en archivos nuevos o existentes.
+- Mantener el número de tests; si un test se mueve, moverlo sin cambiar nombre ni aserciones.
+
 ## Convenciones
 - Sin `unsafe`.
 - Sin dependencias nuevas sin justificación en la lista de cambios.
