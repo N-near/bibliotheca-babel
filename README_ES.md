@@ -8,6 +8,7 @@ Bibliotheca Babel es un gestor de archivos con interfaz de terminal (TUI), escri
 
 - Recorre el directorio actual con **Arriba** y **Abajo**. Presiona **Enter** para abrir una carpeta y **Backspace** para subir a su directorio padre.
 - Alterna los elementos ocultos con **h**. Un clic izquierdo selecciona un archivo; un doble clic izquierdo abre una carpeta.
+- Presiona **Space** para marcar o desmarcar una fila (se indica con `*`). Presiona **t** para mover todas las entradas marcadas; si no hay marcas, mueve la entrada seleccionada. Las confirmaciones de carpetas y colisiones se solicitan por entrada.
 - Muestra vistas previas de archivos de texto e imágenes PNG/JPEG en el panel inferior izquierdo. La pantalla se divide en columnas izquierda y derecha aproximadamente iguales; la izquierda se divide entre la lista y su vista previa, y la derecha contiene Waifu y Widgets.
 - El panel Waifu ocupa aproximadamente el 58% de la altura del panel derecho; Widgets conserva al menos seis filas cuando la terminal tiene espacio suficiente. Actualmente, Widgets muestra la fecha y la hora.
 - Configura la imagen de Waifu con **c**, introduce una ruta y presiona Enter. Se aceptan `.png`, `.jpg` y `.jpeg` (sin distinguir mayúsculas). La ruta se guarda en `~/.config/babel/config.toml`; deja la entrada vacía para quitarla.
@@ -25,6 +26,8 @@ Las funciones de ratón requieren una terminal que reporte sus eventos. El arras
 | **Arriba** / **Abajo** | Mover la selección |
 | **Enter** | Abrir la carpeta seleccionada |
 | **Backspace** | Subir al directorio padre |
+| **Space** | Marcar o desmarcar la entrada actual |
+| **t** | Mover las entradas marcadas o, si no hay, la actual |
 | **h** | Alternar elementos ocultos |
 | **n** | Crear una carpeta |
 | **r** / **m** | Renombrar el elemento seleccionado |

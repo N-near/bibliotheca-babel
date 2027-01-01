@@ -1,6 +1,7 @@
 //! Application state and file manager actions.
 
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -37,6 +38,7 @@ pub fn supported_image_path(path: &Path) -> bool {
 pub struct App {
     current_dir: PathBuf,
     entries: Vec<String>,
+    marked: BTreeSet<usize>,
     selected: usize,
     show_hidden: bool,
     status: Option<(String, Instant)>,
@@ -55,7 +57,9 @@ pub struct App {
 
 /// Navigation and confirmation state for the file move modal.
 pub struct MoveState {
-    source: Option<PathBuf>,
+    sources: Vec<PathBuf>,
+    source_index: usize,
+    batch: bool,
     destination_dir: PathBuf,
     destinations: Vec<PathBuf>,
     selected_destination: usize,
@@ -65,6 +69,7 @@ pub struct MoveState {
     dragging: bool,
     drag_target: Option<usize>,
     moved: Vec<MovedEntry>,
+    failed: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +135,7 @@ impl App {
         Ok(Self {
             current_dir,
             entries,
+            marked: Default::default(),
             selected: 0,
             show_hidden: false,
             status: None,
@@ -167,6 +173,7 @@ impl App {
         let entries = Self::read_entries(&path, self.show_hidden)?;
         self.current_dir = path;
         self.entries = entries;
+        self.clear_marks();
         self.selected = 0;
         self.status = None;
         Ok(())
@@ -175,6 +182,28 @@ impl App {
     /// Returns the entries currently displayed in the file list.
     pub fn entries(&self) -> &[String] {
         &self.entries
+    }
+
+    /// Marks or unmarks the entry under the cursor.
+    pub fn toggle_mark(&mut self) {
+        if self.selected < self.entries.len() && !self.marked.remove(&self.selected) {
+            self.marked.insert(self.selected);
+        }
+    }
+
+    /// Returns the number of marked entries.
+    pub fn marked_count(&self) -> usize {
+        self.marked.len()
+    }
+
+    /// Returns whether the entry at `index` is marked.
+    pub fn is_marked(&self, index: usize) -> bool {
+        self.marked.contains(&index)
+    }
+
+    /// Clears all marked entries.
+    pub fn clear_marks(&mut self) {
+        self.marked.clear();
     }
 
     /// Returns the current directory.
@@ -270,15 +299,27 @@ impl App {
         if self.move_mode_active() {
             return;
         }
-        let Some(source) = self.selected_path() else {
+        let batch = !self.marked.is_empty();
+        let sources: Vec<PathBuf> = if self.marked.is_empty() {
+            self.selected_path().into_iter().collect()
+        } else {
+            self.marked
+                .iter()
+                .filter_map(|index| self.entries.get(*index))
+                .map(|name| self.current_dir.join(name))
+                .collect()
+        };
+        if sources.is_empty() {
             self.set_status("No hay elemento seleccionado".into());
             return;
-        };
+        }
         match Self::read_move_destinations(&self.current_dir) {
             Ok(destinations) => {
                 self.context_menu = None;
                 self.move_state = Some(MoveState {
-                    source: Some(source),
+                    sources,
+                    source_index: 0,
+                    batch,
                     destination_dir: self.current_dir.clone(),
                     destinations,
                     selected_destination: 0,
@@ -288,6 +329,7 @@ impl App {
                     dragging: false,
                     drag_target: None,
                     moved: Vec::new(),
+                    failed: Vec::new(),
                 });
             }
             Err(error) => self.set_status(friendly_io_error(&error, "listar destinos")),
@@ -299,11 +341,11 @@ impl App {
         self.move_state = None;
     }
 
-    /// Returns the source path selected for the active move operation.
+    /// Returns the current source path for the active move operation.
     pub fn move_source(&self) -> Option<&Path> {
         self.move_state
             .as_ref()
-            .and_then(|state| state.source.as_deref())
+            .and_then(|state| state.sources.get(state.source_index).map(PathBuf::as_path))
     }
 
     /// Returns the directory currently browsed by the move modal.
@@ -536,10 +578,21 @@ impl App {
             (MoveConfirmation::Directory(destination), true) => {
                 self.perform_move(&destination, true)
             }
-            (MoveConfirmation::Collision, true) => self.set_status(
-                "No se puede sobrescribir: el servicio de movimiento no permite reemplazos".into(),
-            ),
-            (_, false) => self.set_status("Movimiento cancelado".into()),
+            (MoveConfirmation::Collision, true) => {
+                self.record_move_failure(
+                    "No se puede sobrescribir: el servicio de movimiento no permite reemplazos"
+                        .into(),
+                );
+                self.set_status(
+                    "No se puede sobrescribir: el servicio de movimiento no permite reemplazos"
+                        .into(),
+                );
+                self.advance_batch();
+            }
+            (_, false) => {
+                self.record_move_failure("cancelado por el usuario".into());
+                self.advance_batch();
+            }
         }
     }
 
@@ -565,10 +618,13 @@ impl App {
     }
 
     fn perform_move(&mut self, destination: &Path, directory_confirmed: bool) {
+        if let Some(state) = self.move_state.as_mut() {
+            state.destination_dir = destination.to_path_buf();
+        }
         let Some(source) = self
             .move_state
             .as_ref()
-            .and_then(|state| state.source.clone())
+            .and_then(|state| state.sources.get(state.source_index).cloned())
         else {
             self.set_status("No hay otro elemento para mover".into());
             return;
@@ -596,7 +652,8 @@ impl App {
                 }
             }
             Ok(MoveOutcome::AlreadyThere) => {
-                self.set_status("El archivo ya está en esa carpeta".into());
+                self.record_move_failure("ya estaba en el destino".into());
+                self.advance_batch();
             }
             Ok(MoveOutcome::Moved | MoveOutcome::MovedCrossDevice) => {
                 let name = source.file_name().map(PathBuf::from);
@@ -619,11 +676,8 @@ impl App {
                     Ok(entries) => {
                         self.entries = entries;
                         self.selected = self.selected.min(self.entries.len().saturating_sub(1));
-                        let next_source = self.selected_path();
-                        if let Some(state) = self.move_state.as_mut() {
-                            state.source = next_source;
-                        }
                         self.set_status("Archivo movido correctamente".into());
+                        self.advance_batch();
                     }
                     Err(error) => self.set_status(friendly_io_error(&error, "actualizar la lista")),
                 }
@@ -638,8 +692,53 @@ impl App {
                     }
                     other => other.to_string(),
                 };
-                self.set_status(message);
+                self.record_move_failure(message);
+                self.advance_batch();
             }
+        }
+    }
+
+    fn record_move_failure(&mut self, reason: String) {
+        if let Some(state) = self.move_state.as_mut() {
+            state.failed.push(reason);
+        }
+    }
+
+    fn advance_batch(&mut self) {
+        let next = if let Some(state) = self.move_state.as_mut() {
+            state.source_index += 1;
+            state.sources.get(state.source_index).is_some()
+        } else {
+            false
+        };
+        if next {
+            let destination = self
+                .move_state
+                .as_ref()
+                .map(|state| state.destination_dir.clone());
+            if let Some(destination) = destination {
+                self.perform_move(&destination, false);
+            } else {
+                self.set_status("No se pudo leer el destino del movimiento".into());
+            }
+        } else if self.move_state.as_ref().is_some_and(|state| !state.batch) {
+            if let Some(source) = self.selected_path() {
+                if let Some(state) = self.move_state.as_mut() {
+                    state.sources = vec![source];
+                    state.source_index = 0;
+                }
+            }
+        } else if let Some(state) = self.move_state.as_ref() {
+            let moved = state.moved.len();
+            let failed = state.failed.len();
+            let reasons = state.failed.join("; ");
+            let summary = if failed == 0 {
+                format!("Movidos: {moved}, fallidos: 0")
+            } else {
+                format!("Movidos: {moved}, fallidos: {failed} ({reasons})")
+            };
+            self.clear_marks();
+            self.set_status(summary);
         }
     }
 
@@ -901,6 +1000,7 @@ impl App {
         self.show_hidden = show_hidden;
         self.entries = entries;
         self.selected = 0;
+        self.clear_marks();
         Ok(())
     }
 
@@ -979,6 +1079,7 @@ mod tests {
         let mut app = App {
             current_dir: PathBuf::from("/test-directory"),
             entries: vec!["one.txt".into(), "two.txt".into(), "three.txt".into()],
+            marked: Default::default(),
             selected: 0,
             show_hidden: false,
             status: None,
@@ -1013,6 +1114,7 @@ mod tests {
         let mut app = App {
             current_dir: root.clone(),
             entries: Vec::new(),
+            marked: Default::default(),
             selected: 0,
             show_hidden: false,
             status: None,
@@ -1061,6 +1163,7 @@ mod tests {
         let mut app = App {
             current_dir: PathBuf::from("/tmp"),
             entries: vec!["logo.jpeg".into()],
+            marked: Default::default(),
             selected: 0,
             show_hidden: false,
             status: None,
@@ -1328,5 +1431,111 @@ mod tests {
         assert!(destination.join("a.txt").exists());
         assert!(destination.join("b.txt").exists());
         app.cancel_move();
+    }
+
+    #[test]
+    fn marks_toggle_count_and_clear() {
+        let mut app = App {
+            current_dir: PathBuf::from("/test"),
+            entries: vec!["a".into(), "b".into()],
+            marked: Default::default(),
+            selected: 0,
+            show_hidden: false,
+            status: None,
+            logo_path: None,
+            input_mode: None,
+            input: String::new(),
+            delete_confirmation: false,
+            preview_focused: false,
+            clipboard: None,
+            context_menu: None,
+            list_offset: 0,
+            dragging_file: None,
+            drag_over_waifu: false,
+            move_state: None,
+        };
+        app.toggle_mark();
+        assert_eq!(app.marked_count(), 1);
+        assert!(app.is_marked(0));
+        app.toggle_mark();
+        assert_eq!(app.marked_count(), 0);
+        app.toggle_mark();
+        app.clear_marks();
+        assert_eq!(app.marked_count(), 0);
+    }
+
+    #[test]
+    fn marked_batch_moves_all_valid_files() {
+        let root = MoveTestDirectory::new();
+        let destination = root.0.join("destination");
+        std::fs::create_dir(&destination).expect("destination should be created");
+        std::fs::write(root.0.join("a.txt"), b"a").expect("first file should be written");
+        std::fs::write(root.0.join("b.txt"), b"b").expect("second file should be written");
+        let mut app = App::new(root.0.clone(), None).expect("test directory should load");
+        app.toggle_mark();
+        app.move_selection(true);
+        app.toggle_mark();
+        app.begin_move();
+        app.confirm_move_destination(1);
+        assert!(destination.join("a.txt").exists());
+        assert!(destination.join("b.txt").exists());
+        assert_eq!(app.moved_entries().len(), 2);
+        assert_eq!(app.marked_count(), 0);
+    }
+
+    #[test]
+    fn batch_collision_prompts_and_continues_with_other_files() {
+        let root = MoveTestDirectory::new();
+        let destination = root.0.join("destination");
+        std::fs::create_dir(&destination).expect("destination should be created");
+        std::fs::write(root.0.join("a.txt"), b"source").expect("source should be written");
+        std::fs::write(destination.join("a.txt"), b"existing")
+            .expect("collision should be written");
+        std::fs::write(root.0.join("b.txt"), b"b").expect("other source should be written");
+        let mut app = App::new(root.0.clone(), None).expect("test directory should load");
+        for index in 0..2 {
+            app.select_entry(index);
+            app.toggle_mark();
+        }
+        app.begin_move();
+        app.confirm_move_destination(1);
+        assert!(app.move_confirmation_pending());
+        app.answer_move_confirmation(false);
+        assert!(root.0.join("a.txt").exists());
+        assert_eq!(
+            std::fs::read(destination.join("a.txt")).expect("existing file remains"),
+            b"existing"
+        );
+        assert!(destination.join("b.txt").exists());
+        assert!(app
+            .status_message()
+            .is_some_and(|message| message.contains("fallidos: 1")));
+    }
+
+    #[test]
+    fn changing_directory_clears_marks() {
+        let root = MoveTestDirectory::new();
+        let child = root.0.join("child");
+        std::fs::create_dir(&child).expect("child should be created");
+        let mut app = App::new(root.0.clone(), None).expect("test directory should load");
+        app.toggle_mark();
+        app.select_entry(
+            app.entries()
+                .iter()
+                .position(|name| name == "child")
+                .expect("child listed"),
+        );
+        app.enter_selected().expect("child should open");
+        assert_eq!(app.marked_count(), 0);
+    }
+
+    #[test]
+    fn empty_list_does_not_start_move_mode() {
+        let root = MoveTestDirectory::new();
+        let app = App::new(root.0.clone(), None).expect("empty test directory should load");
+        let mut app = app;
+        app.begin_move();
+        assert!(!app.move_mode_active());
+        assert_eq!(app.marked_count(), 0);
     }
 }

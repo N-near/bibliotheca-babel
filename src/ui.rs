@@ -239,12 +239,17 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePrevi
     let items = app
         .entries()
         .iter()
-        .map(|name| {
+        .enumerate()
+        .map(|(index, name)| {
             let (icon, icon_color) = file_marker(name, app);
             let icon_padding = " ".repeat(ICON_COLUMN_WIDTH.saturating_sub(icon.width()));
             ListItem::new(Line::from(vec![
                 // Account for the marker cell only on the selected row.
                 Span::raw(" "),
+                Span::styled(
+                    if app.is_marked(index) { "*" } else { " " },
+                    Style::default().fg(ACCENT),
+                ),
                 Span::styled(icon, Style::default().fg(icon_color)),
                 Span::raw(icon_padding),
                 Span::raw(" "),
@@ -297,7 +302,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePrevi
         )
     } else {
         (
-            "↑/↓ move · Enter open · Backspace parent · n new dir · r rename · t move · y copy · x cut · p paste · d delete · right click: menu · q quit".to_string(),
+            "↑/↓ move · Space mark · Enter open · Backspace parent · n new dir · r rename · t move · y copy · x cut · p paste · d delete · right click: menu · q quit".to_string(),
             Style::default().fg(MUTED),
         )
     };

@@ -8,6 +8,7 @@ Bibliotheca Babel is a keyboard-driven file manager with a terminal user interfa
 
 - Browse the current directory with **Up** and **Down**. Press **Enter** to open a directory and **Backspace** to move to its parent.
 - Toggle hidden entries with **h**. A single left click selects a file; a double left click opens a directory.
+- Press **Space** to mark or unmark a row (shown with `*`). Press **t** to move all marked entries together; with no marks, it moves the selected entry. Directory confirmations and collision prompts are handled per entry.
 - Preview supported text files and PNG/JPEG images in the lower-left panel. The screen is split into roughly equal left and right columns; the left column is split between the file list and its preview, while the right contains Waifu and Widgets.
 - The Waifu panel uses about 58% of the right panel's height, while Widgets keeps at least six rows when the terminal is large enough. Widgets currently show the date and time.
 - Set the Waifu image with **c**, enter a path, and press Enter. Supported formats are `.png`, `.jpg`, and `.jpeg` (case-insensitive). The path is saved in `~/.config/babel/config.toml`; leave the prompt empty to clear it.
@@ -25,6 +26,8 @@ The mouse features require a terminal that reports mouse events. Drag and drop i
 | **Up** / **Down** | Move the selection |
 | **Enter** | Open the selected directory |
 | **Backspace** | Move to the parent directory |
+| **Space** | Mark or unmark the current entry |
+| **t** | Move marked entries, or the current entry when none are marked |
 | **h** | Toggle hidden entries |
 | **n** | Create a directory |
 | **r** / **m** | Rename the selected entry |

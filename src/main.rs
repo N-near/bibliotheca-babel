@@ -200,6 +200,7 @@ fn run_app(
                         }
                         KeyCode::Up => app.move_selection(false),
                         KeyCode::Down => app.move_selection(true),
+                        KeyCode::Char(' ') => app.toggle_mark(),
                         KeyCode::Enter | KeyCode::Backspace => {
                             dispatch_key(code, terminal, app, config, image_preview)?
                         }
