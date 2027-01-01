@@ -188,3 +188,47 @@ fn move_rejects_forbidden_source_and_destination_without_changes() {
     );
     assert!(!destination.join("source.txt").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn move_rejects_destination_symlink_into_forbidden_directory() {
+    use std::os::unix::fs::symlink;
+
+    let root = TestDirectory::new();
+    let source = root.path().join("source.txt");
+    let destination = root.path().join("protected-link");
+    fs::write(&source, b"preserved").expect("source should be written");
+    symlink("/etc", &destination).expect("destination symlink should be created");
+
+    assert!(matches!(
+        move_path(&source, &destination),
+        Err(MoveError::ForbiddenPath(path)) if path == Path::new("/etc")
+    ));
+    assert_eq!(
+        fs::read(&source).expect("source should remain"),
+        b"preserved"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn move_allows_destination_symlink_into_temporary_directory() {
+    use std::os::unix::fs::symlink;
+
+    let root = TestDirectory::new();
+    let source = root.path().join("source.txt");
+    let real_destination = root.path().join("real-destination");
+    let destination_link = root.path().join("temporary-link");
+    fs::write(&source, b"payload").expect("source should be written");
+    fs::create_dir(&real_destination).expect("destination directory should be created");
+    symlink(&real_destination, &destination_link).expect("destination symlink should be created");
+
+    assert_eq!(
+        move_path(&source, &destination_link).expect("temporary destination should be allowed"),
+        MoveOutcome::Moved
+    );
+    assert_eq!(
+        fs::read(real_destination.join("source.txt")).expect("moved file should exist"),
+        b"payload"
+    );
+}

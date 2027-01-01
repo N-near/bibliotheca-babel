@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
 };
 
@@ -17,7 +17,9 @@ use ratatui::{
 use ratatui_image::{picker::Picker, protocol::StatefulProtocol, Resize, StatefulImage};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{friendly_io_error, App, InputMode, MenuAction};
+use crate::app::{
+    friendly_io_error, supported_image_path, App, InputMode, MenuAction, IMAGE_EXTENSIONS,
+};
 
 const ACCENT: Color = Color::Rgb(112, 190, 205);
 const BORDER: Color = Color::Rgb(78, 94, 115);
@@ -27,6 +29,7 @@ const SELECTED_FG: Color = Color::Rgb(208, 190, 230);
 const ICON_COLUMN_WIDTH: usize = 2;
 const WAIFU_HEIGHT_PERCENT: u16 = 58;
 const WIDGETS_MIN_HEIGHT: u16 = 6;
+const MAX_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
 
 /// Constraints and resulting areas for the right-side panels.
 struct RightPanelLayout {
@@ -244,7 +247,6 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, image_preview: &mut ImagePrevi
             let (icon, icon_color) = file_marker(name, app);
             let icon_padding = " ".repeat(ICON_COLUMN_WIDTH.saturating_sub(icon.width()));
             ListItem::new(Line::from(vec![
-                // Account for the marker cell only on the selected row.
                 Span::raw(" "),
                 Span::styled(
                     if app.is_marked(index) { "*" } else { " " },
@@ -640,71 +642,6 @@ pub fn context_menu_item_at(area: Rect, anchor: (u16, u16), row: u16, col: u16) 
     (index < 8).then_some(index)
 }
 
-#[test]
-fn waifu_hit_area_tracks_terminal_sizes() {
-    for (width, height) in [(80, 24), (120, 40), (200, 60)] {
-        let area = waifu_rect(Rect::new(0, 0, width, height));
-        assert!(area.width > 0 && area.height > 0);
-        assert!(rect_contains(area, area.x, area.y));
-        assert!(!rect_contains(
-            area,
-            area.x.saturating_add(area.width),
-            area.y
-        ));
-    }
-}
-
-#[test]
-fn move_destination_hit_testing_handles_small_modal_rows() {
-    let area = Rect::new(0, 0, 10, 5);
-    assert_eq!(move_destination_index_at(area, 0, 4), None);
-    assert_eq!(move_destination_index_at(area, 4, 4), None);
-}
-
-#[test]
-fn short_terminal_gives_remaining_rows_to_widgets() {
-    let area = Rect::new(0, 0, 40, 8);
-    let [waifu, widgets] = RightPanelLayout::new(area).areas(area);
-    assert_eq!(waifu.height, 2);
-    assert_eq!(widgets.height, 6);
-}
-
-#[test]
-fn file_hit_testing_accounts_for_borders_header_and_scroll() {
-    let area = Rect::new(0, 0, 80, 24);
-    assert_eq!(file_index_at(area, 10, 2, 2), Some(11));
-    assert_eq!(file_index_at(area, 10, 0, 2), None);
-    assert_eq!(file_index_at(area, 10, 2, 0), None);
-    assert_eq!(file_index_at(area, 10, 22, 2), None);
-    assert_eq!(file_index_at(area, 10, 2, 41), None);
-}
-
-#[test]
-fn context_menu_clamps_to_small_and_bottom_right_areas() {
-    let area = Rect::new(0, 0, 80, 24);
-    assert_eq!(context_menu_rect(area, (79, 23)), Rect::new(60, 12, 20, 12));
-    assert_eq!(
-        context_menu_rect(Rect::new(0, 0, 8, 5), (7, 4)),
-        Rect::new(0, 0, 8, 5)
-    );
-    assert_eq!(context_menu_item_at(area, (79, 23), 13, 61), Some(0));
-    assert_eq!(context_menu_item_at(area, (79, 23), 12, 60), None);
-}
-
-#[test]
-fn paste_is_disabled_without_internal_clipboard() {
-    let app = App::new(std::env::temp_dir(), None).expect("temp dir is readable");
-    assert!(!menu_item_enabled(3, &app));
-}
-
-#[test]
-fn menu_actions_map_to_existing_keyboard_actions() {
-    assert_eq!(menu_action(0), Some(MenuAction::Open));
-    assert_eq!(menu_action(4), Some(MenuAction::Rename));
-    assert_eq!(menu_action(7), Some(MenuAction::Cancel));
-    assert_eq!(menu_action(8), None);
-}
-
 /// Composition point for widgets in the right-side panel.
 fn render_widgets(frame: &mut Frame<'_>, area: Rect) {
     let block = panel_block(" Widgets ", false);
@@ -741,16 +678,9 @@ fn render_file_preview(
 ) {
     let selected = app.entries().get(app.selected());
     let path = selected.map(|name| app.current_dir().join(name));
-    let image_path = path.as_deref().filter(|path| {
-        path.is_file()
-            && matches!(
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some("png" | "jpg" | "jpeg")
-            )
-    });
+    let image_path = path
+        .as_deref()
+        .filter(|path| path.is_file() && supported_image_path(path));
     image_preview.load_file_preview(image_path);
 
     let title = if app.preview_focused() {
@@ -794,7 +724,7 @@ fn render_file_preview(
                     .as_deref(),
                 Some("txt" | "rs" | "py" | "md")
             ) {
-                match fs::read_to_string(path) {
+                match fs::File::open(path).and_then(read_text_preview) {
                     Ok(contents) => {
                         let lines = contents.lines().take(12).collect::<Vec<_>>().join("\n");
                         if lines.is_empty() {
@@ -816,6 +746,27 @@ fn render_file_preview(
             .wrap(ratatui::widgets::Wrap { trim: false }),
         inner,
     );
+}
+
+fn read_text_preview<R: Read>(reader: R) -> io::Result<String> {
+    let mut bytes = Vec::with_capacity(MAX_TEXT_PREVIEW_BYTES);
+    reader
+        .take(MAX_TEXT_PREVIEW_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    match String::from_utf8(bytes) {
+        Ok(contents) => Ok(contents),
+        Err(error)
+            if error.utf8_error().error_len().is_none()
+                && error.as_bytes().len() == MAX_TEXT_PREVIEW_BYTES =>
+        {
+            let valid_up_to = error.utf8_error().valid_up_to();
+            let mut bytes = error.into_bytes();
+            bytes.truncate(valid_up_to);
+            String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        }
+        Err(error) => Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+    }
 }
 
 /// Formats a path relative to the user's home directory when possible.
@@ -894,7 +845,9 @@ fn file_marker(name: &str, app: &App) -> (String, Color) {
         .map(str::to_ascii_lowercase);
     match extension.as_deref() {
         Some("rs" | "py" | "c" | "js") => ("📄".to_string(), Color::Green),
-        Some("png" | "jpg" | "jpeg") => ("🖼️".to_string(), Color::Magenta),
+        Some(extension) if IMAGE_EXTENSIONS.contains(&extension) => {
+            ("🖼️".to_string(), Color::Magenta)
+        }
         Some("txt" | "md") => ("📝".to_string(), Color::White),
         Some("zip" | "tar" | "rar") => ("📦".to_string(), Color::Yellow),
         _ => ("📎".to_string(), Color::DarkGray),

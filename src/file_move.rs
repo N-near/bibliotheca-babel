@@ -103,6 +103,18 @@ pub fn move_path(src: &Path, dest_dir: &Path) -> Result<MoveOutcome, MoveError> 
     if src.parent() == Some(dest_dir) {
         return Ok(MoveOutcome::AlreadyThere);
     }
+    let source_metadata =
+        fs::symlink_metadata(src).map_err(|error| io_error("inspect source", src, error))?;
+    let resolved_source = resolve_guard_path(src, !source_metadata.file_type().is_symlink())
+        .map_err(|error| io_error("resolve source", src, error))?;
+    if is_forbidden_path(&resolved_source) {
+        return Err(MoveError::ForbiddenPath(resolved_source));
+    }
+    let resolved_destination = resolve_guard_path(dest_dir, true)
+        .map_err(|error| io_error("resolve destination", dest_dir, error))?;
+    if is_forbidden_path(&resolved_destination) {
+        return Err(MoveError::ForbiddenPath(resolved_destination));
+    }
     let destination_metadata =
         fs::metadata(dest_dir).map_err(|error| io_error("inspect destination", dest_dir, error))?;
     if !destination_metadata.is_dir() {
@@ -111,8 +123,6 @@ pub fn move_path(src: &Path, dest_dir: &Path) -> Result<MoveOutcome, MoveError> 
     if is_protected_folder(dest_dir) {
         return Err(MoveError::SimilarFolderExists(dest_dir.to_path_buf()));
     }
-    let source_metadata =
-        fs::symlink_metadata(src).map_err(|error| io_error("inspect source", src, error))?;
     if source_metadata.is_dir() && is_same_or_descendant(src, dest_dir)? {
         return Err(MoveError::MoveIntoSelf);
     }
@@ -133,6 +143,24 @@ pub fn move_path(src: &Path, dest_dir: &Path) -> Result<MoveOutcome, MoveError> 
         }
         Err(error) => Err(io_error("move source", src, error)),
     }
+}
+
+fn resolve_guard_path(path: &Path, follow_final_symlink: bool) -> io::Result<PathBuf> {
+    if follow_final_symlink {
+        match fs::canonicalize(path) {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "path has no final component")
+    })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(fs::canonicalize(parent)?.join(name))
 }
 
 /// Returns whether `path` is a critical system directory or one of its descendants.

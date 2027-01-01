@@ -9,6 +9,9 @@ use std::{
 
 use bibliotheca_babel::file_move::{move_path, MoveError, MoveOutcome};
 
+/// Supported image filename extensions, stored in lowercase.
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
+
 /// Converts I/O errors into interface messages without exposing paths or
 /// operating system details.
 ///
@@ -25,13 +28,13 @@ pub fn friendly_io_error(error: &io::Error, action: &str) -> String {
 
 /// Returns whether a path has a supported PNG or JPEG file extension.
 pub fn supported_image_path(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("png" | "jpg" | "jpeg")
-    )
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        })
 }
 
 /// State and actions for the file manager application.
